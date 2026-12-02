@@ -29,6 +29,9 @@ func run(timeout time.Duration, dir string, extraEnv []string, name string, args
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
+	// A timed-out git leaves children (ssh, credential helpers) holding the
+	// pipes; without WaitDelay, Run waits for them however long they take.
+	cmd.WaitDelay = 2 * time.Second
 	cmd.Env = append(append(os.Environ(), quietEnv...), extraEnv...)
 	hideConsole(cmd)
 	var out, errb bytes.Buffer
@@ -46,9 +49,14 @@ func run(timeout time.Duration, dir string, extraEnv []string, name string, args
 	return out.Bytes(), nil
 }
 
+// firstArg is the subcommand, for error messages: the first argument that
+// is neither a flag nor the value of a leading -c.
 func firstArg(args []string) string {
-	for _, a := range args {
-		if !strings.HasPrefix(a, "-") {
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "-c":
+			i++
+		case !strings.HasPrefix(a, "-"):
 			return a
 		}
 	}

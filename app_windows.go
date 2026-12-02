@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -17,6 +18,7 @@ import (
 	"gioui.org/font/opentype"
 	"gioui.org/op"
 	"gioui.org/unit"
+	"github.com/ncruces/zenity"
 	"golang.org/x/sys/windows"
 )
 
@@ -35,6 +37,10 @@ var (
 	pGetMonitorInfoW   = user32.NewProc("GetMonitorInfoW")
 	pGetAsyncKeyState  = user32.NewProc("GetAsyncKeyState")
 	pGetCursorPos      = user32.NewProc("GetCursorPos")
+	pGetForeground     = user32.NewProc("GetForegroundWindow")
+	pMonitorFromPoint  = user32.NewProc("MonitorFromPoint")
+	pSetWindowLongPtrW = user32.NewProc("SetWindowLongPtrW")
+	pCallWindowProcW   = user32.NewProc("CallWindowProcW")
 )
 
 const (
@@ -75,6 +81,12 @@ func runApp(m *Model, startOpen bool) {
 	a.ui.showChip = true
 	a.ui.fit = a.fit
 	a.ui.open.Store(startOpen)
+	a.ui.owner = func() []zenity.Option {
+		if h := a.hwnd.Load(); h != 0 {
+			return []zenity.Option{zenity.Attach(h)}
+		}
+		return nil
+	}
 	go func() {
 		w := new(app.Window)
 		// Not app.TopMost: on Gio v0.10.3 it leaves the window unable to go
@@ -143,13 +155,14 @@ func (a *winApp) loop() {
 func (a *winApp) attach(hwnd uintptr) {
 	a.w.Run(func() {
 		setToolWindow(hwnd)
+		subclassHitTest(hwnd)
 		setTopmost(hwnd)
 		st := a.m.State()
 		x, y := st.X, st.Y
-		if !st.HasPos {
-			// First run: the top edge, toward the right of the work area.
-			wk, ok := monitorWork(hwnd)
-			if ok {
+		// First run, or saved on a monitor that is no longer there (undocked,
+		// resolution change): the top edge, toward the right of this monitor.
+		if !st.HasPos || !onAMonitor(x, y) {
+			if wk, ok := monitorWork(hwnd); ok {
 				x, y = wk.Max.X-gioPx(hwnd, 560), wk.Min.Y
 			}
 		}
@@ -162,32 +175,48 @@ func (a *winApp) attach(hwnd uintptr) {
 	a.w.Invalidate()
 	go a.follow()
 	go a.dismiss()
+	if os.Getenv("BRANCHBAR_TEST_ADD") != "" { // test hook: open the folder dialog
+		go a.ui.addRepo()
+	}
 }
 
-// dismiss closes the open panel on a press outside it or Esc, as a menu
-// does. The window never takes focus (WS_EX_NOACTIVATE), so focus loss
-// cannot tell us. Cursor and rect are both read on this thread, so both are
-// in the same (possibly DPI-virtualised) coordinates.
+// dismiss closes the open panel on a press outside it, Esc, or another
+// window coming to the front, as a menu does. The window never takes focus
+// (WS_EX_NOACTIVATE), so focus loss cannot tell us. A press is the button's
+// down edge or its "pressed since last asked" bit, so a tap shorter than the
+// poll still counts. Cursor and rect are both read on this thread, so both
+// are in the same (possibly DPI-virtualised) coordinates.
 func (a *winApp) dismiss() {
 	const vkL, vkR, vkEsc = 0x01, 0x02, 0x1B
-	down := func(vk uintptr) bool {
+	key := func(vk uintptr) (down, since bool) {
 		r, _, _ := pGetAsyncKeyState.Call(vk)
-		return r&0x8000 != 0
+		return r&0x8000 != 0, r&1 != 0
 	}
 	was := false
-	for range time.Tick(50 * time.Millisecond) {
-		if !a.ui.open.Load() {
-			was = down(vkL) || down(vkR)
+	var front uintptr
+	for range time.Tick(20 * time.Millisecond) {
+		lDown, lSince := key(vkL)
+		rDown, rSince := key(vkR)
+		escDown, _ := key(vkEsc)
+		now := lDown || rDown
+		if !a.ui.open.Load() || a.ui.modal.Load() {
+			was, front = now, 0
 			continue
 		}
-		now := down(vkL) || down(vkR)
-		press := now && !was
+		fg, _, _ := pGetForeground.Call()
+		if front == 0 {
+			// First sample since opening: the "since" bits still hold
+			// presses from before the panel was open. Note and skip.
+			front, was = fg, now
+			continue
+		}
+		press := (now && !was) || lSince || rSince
 		was = now
-		esc := down(vkEsc)
-		if !press && !esc {
+		switched := fg != front && fg != a.hwnd.Load()
+		if !press && !escDown && !switched {
 			continue
 		}
-		if press {
+		if press && !escDown && !switched {
 			var pt struct{ X, Y int32 }
 			pGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 			var r struct{ L, T, R, B int32 }
@@ -198,6 +227,7 @@ func (a *winApp) dismiss() {
 		}
 		a.ui.setOpen(false)
 		a.w.Invalidate()
+		front = 0
 	}
 }
 
@@ -233,8 +263,19 @@ func (a *winApp) apply(r fitReq) {
 	if !ok {
 		return
 	}
+	// Recorded before any SetWindowPos: that call can re-enter apply
+	// through Gio's message handling.
+	was := a.wasOpen
+	a.wasOpen = r.open
+	h := r.want.Y
+	if r.open {
+		// Keep the panel's bottom on the screen; the list scrolls instead.
+		if wk, ok := monitorWork(hwnd); ok && y+h > wk.Max.Y {
+			h = max(wk.Max.Y-y, gioPx(hwnd, 200))
+		}
+	}
 	switch {
-	case r.open && !a.wasOpen:
+	case r.open && !was:
 		a.chipPos = [2]int{x, y}
 		nx := x
 		if wk, ok := monitorWork(hwnd); ok {
@@ -244,15 +285,14 @@ func (a *winApp) apply(r fitReq) {
 			nx = max(nx, wk.Min.X)
 		}
 		a.ui.chipX.Store(int32(x - nx))
-		setRect(hwnd, nx, y, r.want.X, r.want.Y)
+		setRect(hwnd, nx, y, r.want.X, h)
 		a.w.Invalidate()
-	case !r.open && a.wasOpen:
+	case !r.open && was:
 		a.ui.chipX.Store(0)
-		setRect(hwnd, a.chipPos[0], a.chipPos[1], r.want.X, r.want.Y)
+		setRect(hwnd, a.chipPos[0], a.chipPos[1], r.want.X, h)
 	default:
-		setRect(hwnd, x, y, r.want.X, r.want.Y)
+		setRect(hwnd, x, y, r.want.X, h)
 	}
-	a.wasOpen = r.open
 	setTopmost(hwnd)
 }
 
@@ -326,6 +366,38 @@ func setToolWindow(hwnd uintptr) {
 		want &^= wsExNoActivate
 	}
 	pSetWindowLongW.Call(hwnd, gwlExStyle, uintptr(want))
+}
+
+var origWndProc uintptr
+
+// subclassHitTest makes the window's edges part of the client area. Gio
+// gives an undecorated window a resize border, and the chip sits flush
+// against the top of the screen, where a quick click would land on it:
+// a resize cursor and no click. The grip still answers HTCAPTION.
+func subclassHitTest(hwnd uintptr) {
+	const (
+		gwlpWndProc  = ^uintptr(3) // (int)-4
+		wmNCHitTest  = 0x0084
+		htClient     = 1
+		htLeft       = 10
+		htBottomRite = 17
+	)
+	proc := syscall.NewCallback(func(h, msg, wp, lp uintptr) uintptr {
+		r, _, _ := pCallWindowProcW.Call(origWndProc, h, msg, wp, lp)
+		if msg == wmNCHitTest && r >= htLeft && r <= htBottomRite {
+			return htClient
+		}
+		return r
+	})
+	origWndProc, _, _ = pSetWindowLongPtrW.Call(hwnd, gwlpWndProc, proc)
+}
+
+// onAMonitor reports whether a point lies on any monitor now attached.
+func onAMonitor(x, y int) bool {
+	const monitorDefaultToNull = 0
+	pt := uintptr(uint32(int32(x))) | uintptr(uint32(int32(y)))<<32
+	m, _, _ := pMonitorFromPoint.Call(pt, monitorDefaultToNull)
+	return m != 0
 }
 
 func setTopmost(hwnd uintptr) {

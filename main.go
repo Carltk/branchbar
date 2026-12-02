@@ -41,6 +41,9 @@ func main() {
 		st.Selected = *repo
 	}
 	m := newModel(cfg, st)
+	if err != nil {
+		m.cfgErr = err.Error()
+	}
 	log.Printf("config %s: %d repos", configPath(), len(cfg.Repos))
 	runApp(m, *open)
 }

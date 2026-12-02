@@ -1,9 +1,11 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -36,6 +38,7 @@ type Snapshot struct {
 // change, remotes and PRs on a poll.
 type Model struct {
 	cfg    Config
+	repos  []Repo // guarded by mu; cfg.Repos is only the list at start
 	snap   atomic.Pointer[Snapshot]
 	notify func()
 
@@ -45,38 +48,144 @@ type Model struct {
 
 	switchCh chan int
 	pollNow  chan struct{}
-	busyPR   atomic.Bool
-	busyGit  atomic.Bool
+	// The generation (+1) whose fetch / PR read is in flight; 0 when none.
+	// Per generation, so switching repo mid-poll still polls the new one.
+	busyPR  atomic.Int64
+	busyGit atomic.Int64
+	cfgErr  string
 }
 
 func newModel(cfg Config, st State) *Model {
-	m := &Model{cfg: cfg, st: st, switchCh: make(chan int, 1), pollNow: make(chan struct{}, 1), notify: func() {}}
+	m := &Model{cfg: cfg, st: st, repos: append([]Repo(nil), cfg.Repos...),
+		switchCh: make(chan int, 1), pollNow: make(chan struct{}, 1), notify: func() {}}
 	sel := 0
-	for i, r := range cfg.Repos {
+	if len(m.repos) == 0 {
+		sel = -1
+	}
+	for i, r := range m.repos {
 		if r.Name == st.Selected {
 			sel = i
 		}
 	}
 	s := &Snapshot{Index: sel}
-	if sel < len(cfg.Repos) {
-		s.Repo = cfg.Repos[sel]
+	if sel >= 0 {
+		s.Repo = m.repos[sel]
 	}
 	m.snap.Store(s)
 	return m
 }
 
 func (m *Model) Snapshot() *Snapshot { return m.snap.Load() }
-func (m *Model) Repos() []Repo       { return m.cfg.Repos }
 
+// ConfigError is why the config file could not be read, "" when it was.
+func (m *Model) ConfigError() string { return m.cfgErr }
+
+// Repos is a copy of the list, safe to hold while it changes.
+func (m *Model) Repos() []Repo {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]Repo(nil), m.repos...)
+}
+
+// Select switches to repo i; -1 (only with an empty list) shows nothing.
 func (m *Model) Select(i int) {
-	if i < 0 || i >= len(m.cfg.Repos) {
-		return
-	}
 	select {
 	case <-m.switchCh:
 	default:
 	}
 	m.switchCh <- i
+}
+
+// AddRepo adds the repo containing dir (any folder inside a work tree) and
+// switches to it. A repo already on the list is just selected.
+func (m *Model) AddRepo(dir string) (string, error) {
+	out, err := git(dir, 10*time.Second, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", fmt.Errorf("%s is not inside a git repo", filepath.Base(dir))
+	}
+	top := filepath.ToSlash(filepath.Clean(strings.TrimSpace(string(out))))
+	m.mu.Lock()
+	for i, r := range m.repos {
+		if samePath(r.Path, top) {
+			m.mu.Unlock()
+			m.Select(i)
+			return r.Name, nil
+		}
+	}
+	name := uniqueName(m.repos, filepath.Base(filepath.FromSlash(top)))
+	m.repos = append(m.repos, Repo{Name: name, Path: top})
+	i := len(m.repos) - 1
+	err = m.saveLocked()
+	m.mu.Unlock()
+	m.Select(i)
+	return name, err
+}
+
+// RemoveRepo takes repo i off the list (the repo itself is untouched) and
+// keeps the selection on the same repo, or a neighbour if it was this one.
+func (m *Model) RemoveRepo(i int) error {
+	m.mu.Lock()
+	if i < 0 || i >= len(m.repos) {
+		m.mu.Unlock()
+		return nil
+	}
+	m.repos = append(m.repos[:i:i], m.repos[i+1:]...)
+	err := m.saveLocked()
+	cur := m.snap.Load().Index
+	n := len(m.repos)
+	m.mu.Unlock()
+	switch {
+	case n == 0:
+		cur = -1
+	case cur == i:
+		cur = min(i, n-1)
+	case cur > i:
+		cur--
+	}
+	m.Select(cur)
+	return err
+}
+
+func (m *Model) saveLocked() error {
+	if m.cfgErr != "" {
+		// Saving now would replace the user's file, typo and all, with only
+		// what we managed to read: nothing.
+		return fmt.Errorf("config.json has an error; fix it first: %s", m.cfgErr)
+	}
+	c := m.cfg
+	c.Repos = append([]Repo{}, m.repos...)
+	if err := writeJSON(configPath(), c); err != nil {
+		log.Printf("save config: %v", err)
+		return err
+	}
+	return nil
+}
+
+// samePath compares by identity on disk first, so 8.3 short names, case and
+// slashes do not make one folder look like two.
+func samePath(a, b string) bool {
+	if fa, err := os.Stat(a); err == nil {
+		if fb, err := os.Stat(b); err == nil {
+			return os.SameFile(fa, fb)
+		}
+	}
+	a, b = filepath.Clean(filepath.FromSlash(a)), filepath.Clean(filepath.FromSlash(b))
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+func uniqueName(repos []Repo, base string) string {
+	taken := map[string]bool{}
+	for _, r := range repos {
+		taken[r.Name] = true
+	}
+	name := base
+	for n := 2; taken[name]; n++ {
+		name = fmt.Sprintf("%s (%d)", base, n)
+	}
+	return name
 }
 
 // Poll asks for a fetch and PR read now, e.g. when the panel opens.
@@ -119,12 +228,9 @@ func (m *Model) update(gen int, f func(*Snapshot)) {
 }
 
 func (m *Model) run() {
-	if len(m.cfg.Repos) == 0 {
-		return
-	}
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
-		log.Printf("watcher: %v (refs refresh on the poll only)", err)
+		log.Printf("watcher: %v (the graph refreshes on the poll only)", err)
 	}
 	var events <-chan fsnotify.Event
 	var errs <-chan error
@@ -139,11 +245,23 @@ func (m *Model) run() {
 
 	sel := m.snap.Load().Index
 	start := func(i int) {
-		log.Printf("select %d %s", i, m.cfg.Repos[i].Name)
 		m.mu.Lock()
 		m.gen++
 		gen := m.gen
-		r := m.cfg.Repos[i]
+		if i < 0 || i >= len(m.repos) {
+			m.snap.Store(&Snapshot{Index: -1})
+			m.mu.Unlock()
+			m.notify()
+			if w != nil {
+				for _, p := range watched {
+					_ = w.Remove(p)
+				}
+				watched = nil
+			}
+			return
+		}
+		r := m.repos[i]
+		log.Printf("select %d %s", i, r.Name)
 		m.st.Selected = r.Name
 		st := m.st
 		m.snap.Store(&Snapshot{Index: i, Repo: r})
@@ -173,9 +291,18 @@ func (m *Model) run() {
 			sel = i
 			start(i)
 		case <-m.pollNow:
-			m.pollRemote(m.curGen())
+			if m.snap.Load().Index >= 0 {
+				m.pollRemote(m.curGen())
+			}
 		case <-poll.C:
-			m.pollRemote(m.curGen())
+			if m.snap.Load().Index >= 0 {
+				gen := m.curGen()
+				// Re-read locally too: with fetch off, a failed watcher or a
+				// reftable repo, nothing else would; it also refreshes the
+				// worktrees' dirty counts.
+				m.loadGraph(gen)
+				m.pollRemote(gen)
+			}
 		case e, ok := <-events:
 			if !ok {
 				events = nil
@@ -185,10 +312,18 @@ func (m *Model) run() {
 				debounce = time.After(300 * time.Millisecond)
 			}
 			if e.Op&fsnotify.Create != 0 && w != nil {
-				// New refs/heads/feat/ dirs need watching too.
+				// A new branch can create several directory levels at once
+				// (refs/heads/a/b/c): watch every one of them, and reload,
+				// since the ref file inside may already be written.
 				if fi, err := os.Stat(e.Name); err == nil && fi.IsDir() {
-					_ = w.Add(e.Name)
-					watched = append(watched, e.Name)
+					_ = filepath.WalkDir(e.Name, func(p string, d os.DirEntry, err error) error {
+						if err == nil && d.IsDir() {
+							_ = w.Add(p)
+							watched = append(watched, p)
+						}
+						return nil
+					})
+					debounce = time.After(300 * time.Millisecond)
 				}
 			}
 		case err, ok := <-errs:
@@ -199,7 +334,9 @@ func (m *Model) run() {
 			log.Printf("watch error: %v", err)
 		case <-debounce:
 			debounce = nil
-			m.loadGraph(m.curGen())
+			if m.snap.Load().Index >= 0 {
+				m.loadGraph(m.curGen())
+			}
 		}
 	}
 }
@@ -218,7 +355,9 @@ func refEvent(name string) bool {
 	if strings.HasSuffix(base, ".lock") {
 		return false
 	}
-	return base == "HEAD" || base == "packed-refs" || strings.Contains(n, "/refs/") || strings.Contains(n, "/worktrees/")
+	// HEAD covers every linked worktree's admin dir (worktrees/<name>/HEAD);
+	// their index files churn with every git status and must not count.
+	return base == "HEAD" || base == "packed-refs" || strings.Contains(n, "/refs/")
 }
 
 // watchDirs are the git dirs holding HEADs and refs: the common dir, its
@@ -243,6 +382,9 @@ func watchDirs(repo string) []string {
 
 // loadGraph re-reads history and worktrees. Local only: fast and offline.
 func (m *Model) loadGraph(gen int) {
+	if gen != m.curGen() {
+		return // the repo changed; this work would only be thrown away
+	}
 	s := m.snap.Load()
 	r := s.Repo
 	out, err := git(r.Path, 20*time.Second, logArgs(m.cfg.commits())...)
@@ -316,9 +458,10 @@ func (m *Model) readDirty(gen int, wts []Worktree) {
 func (m *Model) pollRemote(gen int) {
 	s := m.snap.Load()
 	r := s.Repo
-	if m.cfg.fetch() && m.busyGit.CompareAndSwap(false, true) {
+	tag := int64(gen) + 1
+	if m.cfg.fetch() && m.busyGit.Swap(tag) != tag {
 		go func() {
-			defer m.busyGit.Store(false)
+			defer m.busyGit.CompareAndSwap(tag, 0)
 			_, err := git(r.Path, 60*time.Second, "fetch", "--all", "--prune", "--quiet", "--no-write-fetch-head", "--no-recurse-submodules")
 			m.update(gen, func(s *Snapshot) {
 				s.FetchErr = ""
@@ -331,9 +474,9 @@ func (m *Model) pollRemote(gen int) {
 			m.loadGraph(gen)
 		}()
 	}
-	if m.busyPR.CompareAndSwap(false, true) {
+	if m.busyPR.Swap(tag) != tag {
 		go func() {
-			defer m.busyPR.Store(false)
+			defer m.busyPR.CompareAndSwap(tag, 0)
 			slug := r.GitHub
 			if slug == "" {
 				slug = m.snap.Load().Slug

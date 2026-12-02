@@ -52,8 +52,16 @@ const (
 // logArgs reads the newest n commits on every ref but the stash, children
 // before parents, with full ref names so a local "feat/x" is never mistaken
 // for a remote one.
+//
+// log.showSignature in the user's config would print signature text before
+// each record, so it is forced off. Notes, prefetch, replace, bisect and
+// filter-branch backups are history git keeps beside the branches; they are
+// left out rather than drawn as unlabelled rows.
 func logArgs(n int) []string {
-	return []string{"log", "--exclude=refs/stash", "--all", "--topo-order", "--decorate=full",
+	return []string{"-c", "log.showSignature=false", "log",
+		"--exclude=refs/stash", "--exclude=refs/notes/*", "--exclude=refs/prefetch/*",
+		"--exclude=refs/original/*", "--exclude=refs/bisect/*", "--exclude=refs/replace/*",
+		"--all", "--topo-order", "--decorate=full",
 		"-n", strconv.Itoa(n), "--format=%H%x1f%P%x1f%D%x1f%s%x1f%an%x1f%ct%x1e"}
 }
 
@@ -99,7 +107,7 @@ func parseRefs(d string) []Ref {
 			refs = append(refs, Ref{Name: strings.TrimPrefix(p, "refs/heads/"), Kind: RefLocal})
 		case strings.HasPrefix(p, "refs/remotes/"):
 			name := strings.TrimPrefix(p, "refs/remotes/")
-			if strings.HasSuffix(name, "/HEAD") {
+			if _, rest, _ := strings.Cut(name, "/"); rest == "HEAD" {
 				continue
 			}
 			refs = append(refs, Ref{Name: name, Kind: RefRemote})
@@ -129,7 +137,7 @@ func shownRefs(refs []Ref) []Ref {
 	return out
 }
 
-var githubURL = regexp.MustCompile(`github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$`)
+var githubURL = regexp.MustCompile(`(?:^|[@/])github\.com(?::\d+)?[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$`)
 
 // githubSlug turns a remote URL into "owner/repo", or "" if it is not GitHub.
 func githubSlug(url string) string {

@@ -7,6 +7,8 @@ import (
 	"io"
 	"log"
 	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -26,6 +28,7 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
+	"github.com/ncruces/zenity"
 )
 
 // Sizes in dp.
@@ -91,14 +94,30 @@ type ui struct {
 	fit      func(want image.Point, open bool) // resize the native window; nil leaves it to the OS
 	quit     func()                            // right-click on the chip
 
-	chipBtn widget.Clickable
-	tabs    []widget.Clickable
-	cfgBtn  widget.Clickable
-	list    layout.List
-	rowBtn  map[string]*widget.Clickable
-	prBtn   map[string]*widget.Clickable
-	toast   string
-	toastAt time.Time
+	modal atomic.Bool            // a dialog of ours is up: do not dismiss the panel
+	owner func() []zenity.Option // parents dialogs to our window, where the OS allows
+
+	chipBtn  widget.Clickable
+	tabs     []widget.Clickable
+	tabTags  []int // right-click targets, one per tab
+	tabList  layout.List
+	addBtn   widget.Clickable
+	barTag   int // right-click on the empty part of the tab bar
+	panelTag int // every press in the panel, for its position
+	list     widget.List
+	rowBtn   map[string]*widget.Clickable
+	prBtn    map[string]*widget.Clickable
+	toast    atomic.Pointer[toast]
+
+	// The right-click menu. menuFor is the tab it is for, -1 for the bar.
+	menuOpen  bool
+	menuFor   int
+	menuPos   image.Point
+	lastPress image.Point
+	menuCatch int
+	miRemove  widget.Clickable
+	miOpen    widget.Clickable
+	miAdd     widget.Clickable
 
 	lastWant image.Point
 	lastOpen bool
@@ -110,14 +129,23 @@ func newUI(m *Model, faces []font.FontFace) *ui {
 	th.Palette.Fg = colText
 	th.Palette.Bg = colBg
 	th.Palette.ContrastBg = colAccent
-	return &ui{
+	u := &ui{
 		m: m, th: th,
-		tabs:   make([]widget.Clickable, len(m.Repos())),
-		list:   layout.List{Axis: layout.Vertical},
-		rowBtn: map[string]*widget.Clickable{},
-		prBtn:  map[string]*widget.Clickable{},
-		quit:   func() { os.Exit(0) },
+		tabList: layout.List{Axis: layout.Horizontal},
+		list:    widget.List{List: layout.List{Axis: layout.Vertical}},
+		rowBtn:  map[string]*widget.Clickable{},
+		prBtn:   map[string]*widget.Clickable{},
+		quit:    func() { os.Exit(0) },
+		owner:   func() []zenity.Option { return nil },
 	}
+	// Test hook: start with the right-click menu open on tab N (-1: the
+	// bar), since injected clicks cannot reach an unfocused Gio window.
+	if v := os.Getenv("BRANCHBAR_TEST_MENU"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			u.menuOpen, u.menuFor, u.menuPos = true, n, image.Pt(40, 36)
+		}
+	}
+	return u
 }
 
 func (u *ui) setOpen(v bool) {
@@ -153,7 +181,9 @@ func (u *ui) layout(gtx layout.Context) {
 		}
 		pgtx := gtx
 		if u.fit != nil {
-			pgtx.Constraints = layout.Exact(image.Pt(max(gtx.Dp(panelW), chip.X), gtx.Dp(panelH)))
+			// The shell may have trimmed the height to keep the panel on screen.
+			h := min(gtx.Dp(panelH), gtx.Constraints.Max.Y-top)
+			pgtx.Constraints = layout.Exact(image.Pt(max(gtx.Dp(panelW), chip.X), h))
 		} else {
 			pgtx.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, gtx.Constraints.Max.Y-top))
 		}
@@ -183,6 +213,11 @@ func (u *ui) handleKeys(gtx layout.Context) {
 		ev, ok := gtx.Event(key.Filter{Name: key.NameEscape})
 		if !ok {
 			break
+		}
+		if e, ok := ev.(key.Event); ok && e.State == key.Press && u.menuOpen {
+			u.menuOpen = false
+			gtx.Execute(op.InvalidateCmd{})
+			continue
 		}
 		if e, ok := ev.(key.Event); ok && e.State == key.Press && u.showChip {
 			u.setOpen(false)
@@ -332,8 +367,11 @@ type item struct {
 
 func (u *ui) items(s *Snapshot) []item {
 	var it []item
-	if len(u.m.Repos()) == 0 {
-		return []item{{kind: itemNote, text: "No repos yet. Add them to " + configPath() + " and restart.", color: colWarn}}
+	if e := u.m.ConfigError(); e != "" {
+		return []item{{kind: itemNote, text: "Can't read " + configPath() + ": " + e, color: colBad}}
+	}
+	if len(u.m.Repos()) == 0 || s.Index < 0 {
+		return []item{{kind: itemNote, text: "No repos yet. Click + above to add one.", color: colDim}}
 	}
 	prHead := fmt.Sprintf("Open PRs  %d", len(s.PRs))
 	switch {
@@ -364,11 +402,22 @@ func (u *ui) items(s *Snapshot) []item {
 }
 
 func (u *ui) panel(gtx layout.Context, s *Snapshot) layout.Dimensions {
+	// Every press in the panel, read before the tabs read theirs, so a
+	// right-click on a tab knows where to put the menu.
+	for {
+		ev, ok := gtx.Event(pointer.Filter{Target: &u.panelTag, Kinds: pointer.Press})
+		if !ok {
+			break
+		}
+		if e, ok := ev.(pointer.Event); ok {
+			u.lastPress = e.Position.Round()
+		}
+	}
 	items := u.items(s)
 	byBranch := prsByBranch(s.PRs)
 	trees := worktreesAt(s.Worktrees)
 	lanes := u.visibleLanes(s, items)
-	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+	dims := layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return u.header(gtx, s) }),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			sz := image.Pt(gtx.Constraints.Max.X, 1)
@@ -376,7 +425,9 @@ func (u *ui) panel(gtx layout.Context, s *Snapshot) layout.Dimensions {
 			return layout.Dimensions{Size: sz}
 		}),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-			return u.list.Layout(gtx, len(items), func(gtx layout.Context, i int) layout.Dimensions {
+			// A scrollbar too: with "scroll inactive windows" off, the wheel
+			// never reaches a window that does not take focus.
+			return material.List(u.th, &u.list).Layout(gtx, len(items), func(gtx layout.Context, i int) layout.Dimensions {
 				it := items[i]
 				switch it.kind {
 				case itemHeader:
@@ -392,11 +443,17 @@ func (u *ui) panel(gtx layout.Context, s *Snapshot) layout.Dimensions {
 			})
 		}),
 	)
+	area := clip.Rect{Max: dims.Size}.Push(gtx.Ops)
+	pass := pointer.PassOp{}.Push(gtx.Ops)
+	event.Op(gtx.Ops, &u.panelTag)
+	pass.Pop()
+	area.Pop()
+	if u.menuOpen {
+		u.menu(gtx, dims.Size)
+	}
+	return dims
 }
 
-// visibleLanes sizes the graph column to the widest row on screen (as of the
-// last frame, plus a screenful either side), not the widest of all of
-// history, so a busy stretch far down does not push every subject right.
 func (u *ui) visibleLanes(s *Snapshot, items []item) int {
 	first, n := u.list.Position.First, u.list.Position.Count
 	if n == 0 {
@@ -412,49 +469,218 @@ func (u *ui) visibleLanes(s *Snapshot, items []item) int {
 }
 
 func (u *ui) header(gtx layout.Context, s *Snapshot) layout.Dimensions {
-	for i := range u.tabs {
+	repos := u.m.Repos()
+	for len(u.tabs) < len(repos) {
+		u.tabs = append(u.tabs, widget.Clickable{})
+		u.tabTags = append(u.tabTags, 0)
+	}
+	for i := range repos {
 		if u.tabs[i].Clicked(gtx) && i != s.Index {
 			log.Printf("tab %d clicked", i)
 			u.m.Select(i)
 		}
+		u.rightClick(gtx, &u.tabTags[i], i)
 	}
+	u.rightClick(gtx, &u.barTag, -1)
+	if u.addBtn.Clicked(gtx) {
+		go u.addRepo()
+	}
+
+	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+			// The bar itself catches right-clicks between and after the tabs.
+			bar := clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, gtx.Dp(34))}.Push(gtx.Ops)
+			event.Op(gtx.Ops, &u.barTag)
+			bar.Pop()
+			return u.tabList.Layout(gtx, len(repos)+1, func(gtx layout.Context, i int) layout.Dimensions {
+				if i == len(repos) {
+					return u.addBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						c := colDim
+						if u.addBtn.Hovered() {
+							c = colText
+						}
+						pointer.CursorPointer.Add(gtx.Ops)
+						return layout.Inset{Left: unit.Dp(8), Right: unit.Dp(10), Top: unit.Dp(6), Bottom: unit.Dp(6)}.Layout(gtx, u.text("+", 15, c, true))
+					})
+				}
+				return u.tab(gtx, repos[i], i, i == s.Index)
+			})
+		}),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			msg, c := u.status(gtx, s)
+			return layout.Inset{Left: unit.Dp(10), Right: unit.Dp(12)}.Layout(gtx, u.text(msg, 11, c, false))
+		}),
+	)
+}
+
+func (u *ui) tab(gtx layout.Context, r Repo, i int, sel bool) layout.Dimensions {
+	return u.tabs[i].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		c := colDim
+		if sel || u.tabs[i].Hovered() {
+			c = colText
+		}
+		d := layout.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(8), Bottom: unit.Dp(8)}.Layout(gtx, u.text(r.Name, 12, c, sel))
+		if sel {
+			bar := image.Rect(gtx.Dp(8), d.Size.Y-gtx.Dp(2), d.Size.X-gtx.Dp(8), d.Size.Y)
+			paint.FillShape(gtx.Ops, colAccent, clip.Rect(bar).Op())
+		}
+		pointer.CursorPointer.Add(gtx.Ops)
+		// Over the tab, passing presses through to its button, so a
+		// right-click reaches the menu and a left-click the tab.
+		area := clip.Rect{Max: d.Size}.Push(gtx.Ops)
+		pass := pointer.PassOp{}.Push(gtx.Ops)
+		event.Op(gtx.Ops, &u.tabTags[i])
+		pass.Pop()
+		area.Pop()
+		return d
+	})
+}
+
+// rightClick opens the menu for tab i (-1: the bar) on a secondary press.
+func (u *ui) rightClick(gtx layout.Context, tag *int, i int) {
+	for {
+		ev, ok := gtx.Event(pointer.Filter{Target: tag, Kinds: pointer.Press})
+		if !ok {
+			return
+		}
+		e, ok := ev.(pointer.Event)
+		if !ok || !e.Buttons.Contain(pointer.ButtonSecondary) {
+			continue
+		}
+		// A tab's press also reaches the bar beneath it; the tab wins.
+		if i < 0 && u.menuOpen && u.menuFor >= 0 {
+			continue
+		}
+		u.menuOpen, u.menuFor, u.menuPos = true, i, u.lastPress
+		gtx.Execute(op.InvalidateCmd{})
+	}
+}
+
+// menu draws the right-click menu over the panel. A press anywhere else in
+// the panel closes it.
+func (u *ui) menu(gtx layout.Context, panel image.Point) {
 	repos := u.m.Repos()
-	children := make([]layout.FlexChild, 0, len(repos)+2)
-	for i, r := range repos {
-		i, r := i, r
-		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			sel := i == s.Index
-			return u.tabs[i].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				c := colDim
-				if sel {
-					c = colText
-				} else if u.tabs[i].Hovered() {
-					c = colText
+	if u.menuFor >= len(repos) {
+		u.menuOpen = false
+		return
+	}
+	for {
+		if _, ok := gtx.Event(pointer.Filter{Target: &u.menuCatch, Kinds: pointer.Press}); !ok {
+			break
+		}
+		u.menuOpen = false
+	}
+	if u.miRemove.Clicked(gtx) && u.menuFor >= 0 {
+		r := repos[u.menuFor]
+		u.menuOpen = false
+		if err := u.m.RemoveRepo(u.menuFor); err != nil {
+			u.note(err.Error(), colBad, gtx.Now)
+		} else {
+			u.note("removed "+r.Name+" from the list", colGood, gtx.Now)
+		}
+	}
+	if u.miOpen.Clicked(gtx) && u.menuFor >= 0 {
+		dir := repos[u.menuFor].Path
+		u.menuOpen = false
+		go func() { _ = openFolder(dir) }()
+	}
+	if u.miAdd.Clicked(gtx) {
+		u.menuOpen = false
+		go u.addRepo()
+	}
+	if !u.menuOpen {
+		gtx.Execute(op.InvalidateCmd{})
+		return
+	}
+
+	catch := clip.Rect{Max: panel}.Push(gtx.Ops)
+	event.Op(gtx.Ops, &u.menuCatch)
+	catch.Pop()
+
+	type entry struct {
+		b     *widget.Clickable
+		label string
+	}
+	var es []entry
+	if u.menuFor >= 0 {
+		es = append(es, entry{&u.miRemove, "Remove " + repos[u.menuFor].Name + " from list"}, entry{&u.miOpen, "Open folder"})
+	}
+	es = append(es, entry{&u.miAdd, "Add repo…"})
+
+	rec := op.Record(gtx.Ops)
+	mgtx := gtx
+	mgtx.Constraints = layout.Constraints{Max: panel}
+	children := make([]layout.FlexChild, len(es))
+	for i, e := range es {
+		children[i] = layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return e.b.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				gtx.Constraints.Min.X = gtx.Dp(180)
+				r := op.Record(gtx.Ops)
+				d := layout.Inset{Left: unit.Dp(12), Right: unit.Dp(14), Top: unit.Dp(6), Bottom: unit.Dp(6)}.Layout(gtx, u.text(e.label, 12, colText, false))
+				call := r.Stop()
+				if e.b.Hovered() {
+					paint.FillShape(gtx.Ops, alpha(colAccent, 0x40), clip.Rect{Max: d.Size}.Op())
 				}
-				d := layout.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(8), Bottom: unit.Dp(8)}.Layout(gtx, u.text(r.Name, 12, c, sel))
-				if sel {
-					bar := image.Rect(gtx.Dp(8), d.Size.Y-gtx.Dp(2), d.Size.X-gtx.Dp(8), d.Size.Y)
-					paint.FillShape(gtx.Ops, colAccent, clip.Rect(bar).Op())
-				}
+				call.Add(gtx.Ops)
 				pointer.CursorPointer.Add(gtx.Ops)
 				return d
 			})
-		}))
+		})
 	}
-	children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-		return layout.Dimensions{Size: image.Pt(gtx.Constraints.Min.X, 0)}
-	}))
-	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-		msg, c := u.status(gtx, s)
-		return layout.Inset{Right: unit.Dp(12)}.Layout(gtx, u.text(msg, 11, c, false))
-	}))
-	return layout.Flex{Alignment: layout.Middle}.Layout(gtx, children...)
+	d := layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4)}.Layout(mgtx, func(gtx layout.Context) layout.Dimensions {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
+	})
+	call := rec.Stop()
+
+	pos := u.menuPos
+	pos.X = max(min(pos.X, panel.X-d.Size.X-2), 0)
+	pos.Y = max(min(pos.Y, panel.Y-d.Size.Y-2), 0)
+	defer op.Offset(pos).Push(gtx.Ops).Pop()
+	rect := image.Rectangle{Max: d.Size}
+	rr := gtx.Dp(6)
+	paint.FillShape(gtx.Ops, colChip, clip.UniformRRect(rect, rr).Op(gtx.Ops))
+	paint.FillShape(gtx.Ops, colEdge, clip.Stroke{Path: clip.UniformRRect(rect, rr).Path(gtx.Ops), Width: 1}.Op())
+	call.Add(gtx.Ops)
+}
+
+type toast struct {
+	text string
+	col  color.NRGBA
+	at   time.Time
+}
+
+// note shows msg in the header for a few seconds. Safe from any goroutine.
+func (u *ui) note(msg string, c color.NRGBA, now time.Time) {
+	u.toast.Store(&toast{text: msg, col: c, at: now})
+}
+
+// addRepo asks for a folder and adds the repo it is in. The panel stays
+// open while the dialog is up.
+func (u *ui) addRepo() {
+	u.modal.Store(true)
+	defer u.modal.Store(false)
+	opts := append([]zenity.Option{zenity.Directory(), zenity.Title("Add a git repo to BranchBar")}, u.owner()...)
+	dir, err := zenity.SelectFile(opts...)
+	if err != nil {
+		if err != zenity.ErrCanceled {
+			u.note(err.Error(), colBad, time.Now())
+		}
+		u.m.notify()
+		return
+	}
+	name, err := u.m.AddRepo(dir)
+	if err != nil {
+		u.note(err.Error(), colBad, time.Now())
+	} else {
+		u.note("added "+name, colGood, time.Now())
+	}
+	u.m.notify()
 }
 
 func (u *ui) status(gtx layout.Context, s *Snapshot) (string, color.NRGBA) {
-	if u.toast != "" && gtx.Now.Sub(u.toastAt) < 2*time.Second {
-		gtx.Execute(op.InvalidateCmd{At: u.toastAt.Add(2 * time.Second)})
-		return u.toast, colGood
+	if t := u.toast.Load(); t != nil && gtx.Now.Sub(t.at) < 4*time.Second {
+		gtx.Execute(op.InvalidateCmd{At: t.at.Add(4 * time.Second)})
+		return trim(t.text, 70), t.col
 	}
 	if s.FetchErr != "" {
 		return trim(s.FetchErr, 60), colBad
@@ -590,7 +816,7 @@ func (u *ui) commitRow(gtx layout.Context, s *Snapshot, i, lanes int, byBranch m
 	b := u.btn(u.rowBtn, r.Hash)
 	if b.Clicked(gtx) {
 		gtx.Execute(clipboard.WriteCmd{Type: "application/text", Data: io.NopCloser(strings.NewReader(r.Hash))})
-		u.toast, u.toastAt = "copied "+short(r.Hash), gtx.Now
+		u.note("copied "+short(r.Hash), colGood, gtx.Now)
 	}
 	head := false
 	for _, ref := range r.Refs {
@@ -641,37 +867,45 @@ func (u *ui) chips(gtx layout.Context, r Row, byBranch map[string][]PR, trees ma
 			})
 		}))
 	}
-	n := 0
+	type chip struct {
+		label          string
+		fg, bg, border color.NRGBA
+		bold           bool
+		rank           int
+	}
+	var cs []chip
+	main := mainName(u.m.Snapshot().Worktrees)
+	for _, ref := range shownRefs(r.Refs) {
+		switch ref.Kind {
+		case RefHead:
+			cs = append(cs, chip{ref.Name, colText, alpha(lane, 0x66), colText, true, 0})
+		case RefDetached:
+			cs = append(cs, chip{"HEAD", colText, color.NRGBA{}, colText, true, 0})
+		case RefLocal:
+			cs = append(cs, chip{ref.Name, colText, alpha(lane, 0x44), color.NRGBA{}, false, 1})
+		case RefRemote:
+			cs = append(cs, chip{ref.Name, colDim, color.NRGBA{}, alpha(lane, 0x90), false, 3})
+		case RefTag:
+			cs = append(cs, chip{ref.Name, colTag, alpha(colTag, 0x22), color.NRGBA{}, false, 4})
+		}
+	}
 	for _, w := range trees[r.Hash] {
 		if w.Main && !w.Detached {
 			continue // HEAD's own ref already marks it
 		}
-		label := "wt " + w.ShortName(mainName(u.m.Snapshot().Worktrees))
+		label := "wt " + w.ShortName(main)
 		if w.Dirty > 0 {
 			label += fmt.Sprintf(" +%d", w.Dirty)
 		}
-		add(label, colTree, alpha(colTree, 0x22), alpha(colTree, 0x90), false, nil)
-		n++
+		cs = append(cs, chip{label, colTree, alpha(colTree, 0x22), alpha(colTree, 0x90), false, 2})
 	}
-	refs := shownRefs(r.Refs)
-	for _, ref := range refs {
-		if n >= maxChips {
-			add(fmt.Sprintf("+%d", len(refs)-n), colDim, color.NRGBA{}, colEdge, false, nil)
+	sort.SliceStable(cs, func(a, b int) bool { return cs[a].rank < cs[b].rank })
+	for k, c := range cs {
+		if k == maxChips && len(cs) > maxChips+1 {
+			add(fmt.Sprintf("+%d", len(cs)-k), colDim, color.NRGBA{}, colEdge, false, nil)
 			break
 		}
-		switch ref.Kind {
-		case RefHead:
-			add(ref.Name, colText, alpha(lane, 0x66), colText, true, nil)
-		case RefDetached:
-			add("HEAD", colText, color.NRGBA{}, colText, true, nil)
-		case RefLocal:
-			add(ref.Name, colText, alpha(lane, 0x44), color.NRGBA{}, false, nil)
-		case RefRemote:
-			add(ref.Name, colDim, color.NRGBA{}, alpha(lane, 0x90), false, nil)
-		case RefTag:
-			add(ref.Name, colTag, alpha(colTag, 0x22), color.NRGBA{}, false, nil)
-		}
-		n++
+		add(c.label, c.fg, c.bg, c.border, c.bold, nil)
 	}
 	for _, p := range rowPRs(r.Refs, byBranch) {
 		p := p

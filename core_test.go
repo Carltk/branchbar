@@ -112,6 +112,9 @@ func TestParseRefs(t *testing.T) {
 	if s := shownRefs(got); len(s) != 3 {
 		t.Fatalf("in-sync remotes not hidden: %+v", s)
 	}
+	if r := parseRefs("refs/remotes/origin/HEAD, refs/remotes/origin/feat/HEAD"); len(r) != 1 || r[0].Name != "origin/feat/HEAD" {
+		t.Fatalf("remote HEAD handling: %+v", r)
+	}
 	if d := parseRefs("HEAD"); len(d) != 1 || d[0].Kind != RefDetached {
 		t.Fatalf("detached %+v", d)
 	}
@@ -140,6 +143,8 @@ func TestGitHubSlug(t *testing.T) {
 		"ssh://git@github.com/org/app.git":         "org/app",
 		"https://gitlab.com/org/app.git":           "",
 		"https://github.com/org/app.git/":          "org/app",
+		"https://mygithub.com/org/app.git":         "",
+		"ssh://git@github.com:22/org/app.git":      "org/app",
 	} {
 		if got := githubSlug(in); got != want {
 			t.Errorf("%s: got %q want %q", in, got, want)
@@ -211,18 +216,18 @@ func TestAge(t *testing.T) {
 }
 
 func TestWorktreeShortName(t *testing.T) {
-	main := Worktree{Path: "D:/src/WebFMS", Main: true}
+	main := Worktree{Path: "D:/src/app", Main: true}
 	for path, want := range map[string]string{
-		"D:/src/WebFMS-alerts": "alerts",
-		"D:/src/WebFMS_x":      "x",
-		"D:/src/Other":         "Other",
-		"D:/src/WebFMS-":       "WebFMS-",
+		"D:/src/app-alerts": "alerts",
+		"D:/src/app_x":      "x",
+		"D:/src/Other":      "Other",
+		"D:/src/app-":       "app-",
 	} {
 		if got := (Worktree{Path: path}).ShortName(main.Name()); got != want {
 			t.Errorf("%s: %q want %q", path, got, want)
 		}
 	}
-	if got := main.ShortName("WebFMS"); got != "WebFMS" {
+	if got := main.ShortName("app"); got != "app" {
 		t.Errorf("main: %q", got)
 	}
 }

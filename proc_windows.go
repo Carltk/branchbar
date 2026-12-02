@@ -4,6 +4,7 @@ package main
 
 import (
 	"os/exec"
+	"path/filepath"
 	"syscall"
 )
 
@@ -13,6 +14,10 @@ const createNoWindow = 0x08000000
 // every git or gh it runs.
 func hideConsole(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
+}
+
+func openFolder(dir string) error {
+	return exec.Command("explorer.exe", filepath.FromSlash(dir)).Start()
 }
 
 func openURL(u string) error {

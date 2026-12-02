@@ -29,7 +29,7 @@ type PR struct {
 const prFields = "number,title,url,headRefName,baseRefName,isDraft,isCrossRepository,reviewDecision,statusCheckRollup,author"
 
 func prArgs(slug string) []string {
-	return []string{"pr", "list", "-R", slug, "--state", "open", "--limit", "50", "--json", prFields}
+	return []string{"pr", "list", "-R", slug, "--state", "open", "--limit", "100", "--json", prFields}
 }
 
 func parsePRs(b []byte) ([]PR, error) {

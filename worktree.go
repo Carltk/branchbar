@@ -23,7 +23,7 @@ type Worktree struct {
 func (w Worktree) Name() string { return filepath.Base(filepath.FromSlash(w.Path)) }
 
 // ShortName drops the main worktree's folder name when it prefixes this
-// one's ("WebFMS-alerts" beside "WebFMS" is "alerts").
+// one's ("app-alerts" beside "app" is "alerts").
 func (w Worktree) ShortName(main string) string {
 	n := w.Name()
 	if main != "" && !w.Main {
