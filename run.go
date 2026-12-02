@@ -78,6 +78,15 @@ func ghToken(account string) (string, error) {
 }
 
 func fetchPRs(slug, account string) ([]PR, error) {
+	// For the README art (tools/demo): PRs from a file of `gh pr list --json`
+	// output instead of GitHub.
+	if f := os.Getenv("BRANCHBAR_DEMO_PRS"); f != "" {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return nil, err
+		}
+		return parsePRs(b)
+	}
 	var env []string
 	if account != "" {
 		tok, err := ghToken(account)

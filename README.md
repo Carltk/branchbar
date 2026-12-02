@@ -4,7 +4,7 @@ A small chip in the top bar that drops down a lane graph of a git repo: its
 branches and how they relate, its worktrees, and the open pull requests on
 GitHub, pinned to the branches they come from.
 
-![BranchBar's panel open on a repo: tabs, an open PR, and the lane graph](docs/panel.png)
+![BranchBar dropped down from the top bar: three open PRs with CI and review state, worktrees, and the lane graph with branches, merges, tags and remotes](docs/hero.png)
 
 - **Graph**: `git log --all`, newest 400 commits, coloured lanes with merge and
   fork lines, branch/remote/tag labels, subject, short hash, age. Redrawn

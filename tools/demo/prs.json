@@ -1,0 +1,14 @@
+[
+  {"number": 43, "title": "Dark mode", "url": "https://github.com/example/orbit/pull/43",
+   "headRefName": "feat/dark-mode", "baseRefName": "main", "isDraft": true, "isCrossRepository": false,
+   "reviewDecision": "", "author": {"login": "chen"},
+   "statusCheckRollup": [{"__typename": "CheckRun", "status": "IN_PROGRESS", "conclusion": ""}]},
+  {"number": 42, "title": "Search with fuzzy matching", "url": "https://github.com/example/orbit/pull/42",
+   "headRefName": "feat/search", "baseRefName": "main", "isDraft": false, "isCrossRepository": false,
+   "reviewDecision": "APPROVED", "author": {"login": "ann"},
+   "statusCheckRollup": [{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"}]},
+  {"number": 41, "title": "Retry the token refresh once before signing out", "url": "https://github.com/example/orbit/pull/41",
+   "headRefName": "fix/login-timeout", "baseRefName": "main", "isDraft": false, "isCrossRepository": false,
+   "reviewDecision": "CHANGES_REQUESTED", "author": {"login": "ben"},
+   "statusCheckRollup": [{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "FAILURE"}]}
+]

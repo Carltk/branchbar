@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>
+html,body{margin:0;width:1500px;height:960px;overflow:hidden;font-family:"Segoe UI",sans-serif}
+body{background:
+  radial-gradient(900px 600px at 12% 85%, rgba(61,130,246,.55), transparent 60%),
+  radial-gradient(700px 520px at 92% 70%, rgba(45,212,191,.35), transparent 60%),
+  radial-gradient(600px 420px at 85% 10%, rgba(245,158,11,.22), transparent 60%),
+  radial-gradient(800px 600px at 30% 10%, rgba(168,85,247,.30), transparent 60%),
+  linear-gradient(160deg,#141a33,#0b0d1a)}
+.bar{position:absolute;left:0;top:0;right:0;height:33px;background:#1b1c21;
+  box-shadow:0 1px 0 rgba(255,255,255,.05);display:flex;align-items:center;
+  justify-content:space-between;padding:0 18px;box-sizing:border-box;color:#c9cbd3;font-size:14px}
+.ws{display:flex;gap:8px}.ws i{width:22px;height:6px;border-radius:3px;background:#3a3c46}
+.ws i.on{background:#7aa2f7;width:34px}
+.tray{display:flex;gap:14px;align-items:center}.tray i{width:9px;height:9px;border-radius:50%;background:#4b4e5a}
+.panel{position:absolute;top:0;left:262px;width:975px;height:817px;
+  border-radius:0 0 14px 14px;overflow:hidden;
+  box-shadow:0 40px 90px rgba(0,0,0,.6)}
+.panel::after{content:"";position:absolute;left:0;right:0;top:33px;bottom:0;border:1px solid rgba(255,255,255,.07);border-top:none;border-radius:0 0 14px 14px;pointer-events:none}
+.panel img{display:block}
+</style></head><body>
+<div class="bar"><div class="ws"><i class="on"></i><i></i><i></i></div>
+<div class="tray"><i></i><i></i><i></i><span>11:29</span></div></div>
+<div class="panel"><img src="panel.png" width="975" height="817"></div>
+</body></html>
