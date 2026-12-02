@@ -73,6 +73,12 @@ panel says so and never writes over it.
   second GitHub account can see. Log it in once with `gh auth login`; BranchBar
   takes its token from `gh auth token --user <account>` and passes it to `gh`
   only through the environment.
+- `"auth": "git-credential"` reads PRs with whatever token git's own credential
+  helper gives for that repo (asked from inside the repo, so repo-local helpers
+  count), instead of a `gh` login. Use it when git authenticates as something
+  `gh` doesn't know, such as a GitHub App installation token. It overrides
+  `account`. A GitHub App needs read access to Pull requests, Checks, Commit
+  statuses and Actions for the CI badges.
 - `"fetch": false` stops the periodic `git fetch --all --prune`.
 
 PRs need the [GitHub CLI](https://cli.github.com/) on the PATH.

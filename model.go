@@ -490,7 +490,7 @@ func (m *Model) pollRemote(gen int) {
 				m.update(gen, func(s *Snapshot) { s.PRErr = "no GitHub remote" })
 				return
 			}
-			prs, err := fetchPRs(slug, r.Account)
+			prs, err := fetchPRsFor(r, slug)
 			m.update(gen, func(s *Snapshot) {
 				s.Slug = slug
 				if err != nil {

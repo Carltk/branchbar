@@ -231,3 +231,13 @@ func TestWorktreeShortName(t *testing.T) {
 		t.Errorf("main: %q", got)
 	}
 }
+
+func TestCredentialPassword(t *testing.T) {
+	out := "protocol=https\r\nhost=github.com\r\nusername=x-access-token\r\npassword=ghs_abc=def\r\n"
+	if got := credentialPassword(out); got != "ghs_abc=def" {
+		t.Fatalf("got %q", got)
+	}
+	if got := credentialPassword("protocol=https\nhost=github.com\n"); got != "" {
+		t.Fatalf("no password line: got %q", got)
+	}
+}

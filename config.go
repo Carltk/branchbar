@@ -17,6 +17,11 @@ type Repo struct {
 	// Account is the gh login whose token reads this repo's PRs; empty means
 	// gh's active account.
 	Account string `json:"account,omitempty"`
+	// Auth "git-credential" reads PRs with the token git's own credential
+	// helper hands out for this repo (run in the repo, so repo-local helpers
+	// apply), instead of a gh login. Use it when git authenticates as
+	// something gh doesn't know, such as a GitHub App. Overrides Account.
+	Auth string `json:"auth,omitempty"`
 }
 
 type Config struct {

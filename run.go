@@ -77,7 +77,64 @@ func ghToken(account string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
+// credentialToken asks git's credential helper chain, from inside the repo,
+// for the github.com password of slug, as `git fetch` there would get it.
+// Read-only: it never calls `credential approve` or `reject`.
+func credentialToken(dir, slug string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "credential", "fill")
+	cmd.Dir = dir
+	cmd.WaitDelay = 2 * time.Second
+	cmd.Env = append(os.Environ(), quietEnv...)
+	cmd.Stdin = strings.NewReader("protocol=https\nhost=github.com\npath=" + slug + ".git\n\n")
+	hideConsole(cmd)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("git credential: no token for %s", slug)
+	}
+	if tok := credentialPassword(out.String()); tok != "" {
+		return tok, nil
+	}
+	return "", fmt.Errorf("git credential: no token for %s", slug)
+}
+
+// credentialPassword is the password field of `git credential fill` output.
+func credentialPassword(s string) string {
+	for _, l := range strings.Split(s, "\n") {
+		if p, ok := strings.CutPrefix(strings.TrimRight(l, "\r"), "password="); ok {
+			return p
+		}
+	}
+	return ""
+}
+
+// fetchPRsFor picks the token source for one configured repo.
+func fetchPRsFor(r Repo, slug string) ([]PR, error) {
+	if r.Auth == "git-credential" {
+		tok, err := credentialToken(r.Path, slug)
+		if err != nil {
+			return nil, err
+		}
+		return fetchPRsEnv(slug, []string{"GH_TOKEN=" + tok})
+	}
+	return fetchPRs(slug, r.Account)
+}
+
 func fetchPRs(slug, account string) ([]PR, error) {
+	var env []string
+	if account != "" {
+		tok, err := ghToken(account)
+		if err != nil {
+			return nil, err
+		}
+		env = []string{"GH_TOKEN=" + tok}
+	}
+	return fetchPRsEnv(slug, env)
+}
+
+func fetchPRsEnv(slug string, env []string) ([]PR, error) {
 	// For the README art (tools/demo): PRs from a file of `gh pr list --json`
 	// output instead of GitHub.
 	if f := os.Getenv("BRANCHBAR_DEMO_PRS"); f != "" {
@@ -86,14 +143,6 @@ func fetchPRs(slug, account string) ([]PR, error) {
 			return nil, err
 		}
 		return parsePRs(b)
-	}
-	var env []string
-	if account != "" {
-		tok, err := ghToken(account)
-		if err != nil {
-			return nil, err
-		}
-		env = []string{"GH_TOKEN=" + tok}
 	}
 	out, err := run(30*time.Second, "", env, "gh", prArgs(slug)...)
 	if err != nil {
