@@ -491,6 +491,7 @@ func (m *Model) pollRemote(gen int) {
 				return
 			}
 			prs, err := fetchPRsFor(r, slug)
+			log.Printf("prs %s (%s): %d open, err=%v", r.Name, slug, len(prs), err)
 			m.update(gen, func(s *Snapshot) {
 				s.Slug = slug
 				if err != nil {
