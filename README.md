@@ -19,6 +19,10 @@ Click a tab to switch repo, a commit to copy its hash, a PR to open it.
 Drag the grip to move the chip (it snaps to the top edge); right-click the
 chip to quit.
 
+Click **+** at the end of the tabs to add a repo: pick any folder inside it.
+Right-click a tab to remove that repo from the list or open its folder.
+Either way the list saves straight to `config.json`.
+
 ## Platforms
 
 | OS | State |
@@ -31,7 +35,9 @@ chip to quit.
 
 The repo list lives in `config.json` in the user config dir
 (`%AppData%\BranchBar` on Windows, `~/.config/BranchBar` on Linux;
-`BRANCHBAR_DIR` overrides it). The first run writes an empty one.
+`BRANCHBAR_DIR` overrides it). The first run writes an empty one. You can
+edit it by hand for the optional fields below; if it fails to parse, the
+panel says so and never writes over it.
 
 ```json
 {
