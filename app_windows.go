@@ -303,11 +303,18 @@ func (a *winApp) follow() {
 	var last [2]int
 	moving := false
 	for range time.Tick(250 * time.Millisecond) {
+		hwnd := a.hwnd.Load()
 		if a.ui.open.Load() {
 			moving = false
+			// Gio can put its caption back while the panel is open too,
+			// which draws a title bar over the chip; take it off again.
+			a.w.Run(func() {
+				if r := a.req.Load(); r != nil && r.open && a.wasOpen && framed(hwnd) {
+					a.apply(*r)
+				}
+			})
 			continue
 		}
-		hwnd := a.hwnd.Load()
 		var x, y int
 		var ok bool
 		a.w.Run(func() {
@@ -317,7 +324,7 @@ func (a *winApp) follow() {
 			x, y, ok = windowPos(hwnd)
 			// Gio can re-apply its own window style after our resize, and
 			// the overlapped style's minimum height wins; put it back.
-			if r := a.req.Load(); ok && r != nil && !r.open && windowSize(hwnd) != r.want {
+			if r := a.req.Load(); ok && r != nil && !r.open && (framed(hwnd) || windowSize(hwnd) != r.want) {
 				a.apply(*r)
 			}
 		})
@@ -441,12 +448,20 @@ func moveWindow(hwnd uintptr, x, y int) {
 // overlapped, and Windows will not let an overlapped window be shorter than
 // SM_CYMIN however small WM_GETMINMAXINFO says it may be; a popup has no
 // such floor. (Learned in SessionLights.)
+const (
+	gwlStyle        = ^uintptr(15) // (int)-16
+	wsPopup         = 0x80000000
+	wsOverlappedWin = 0x00CF0000
+)
+
+// framed reports whether the window has any part of the overlapped style
+// (caption, frame) back.
+func framed(hwnd uintptr) bool {
+	st, _, _ := pGetWindowLongW.Call(hwnd, gwlStyle)
+	return uint32(st)&wsOverlappedWin != 0
+}
+
 func setRect(hwnd uintptr, x, y, w, h int) {
-	const (
-		gwlStyle        = ^uintptr(15) // (int)-16
-		wsPopup         = 0x80000000
-		wsOverlappedWin = 0x00CF0000
-	)
 	st, _, _ := pGetWindowLongW.Call(hwnd, gwlStyle)
 	if want := (uint32(st) &^ wsOverlappedWin) | wsPopup; want != uint32(st) {
 		pSetWindowLongW.Call(hwnd, gwlStyle, uintptr(want))

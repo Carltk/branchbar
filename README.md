@@ -4,6 +4,8 @@ A small chip in the top bar that drops down a lane graph of a git repo: its
 branches and how they relate, its worktrees, and the open pull requests on
 GitHub, pinned to the branches they come from.
 
+![BranchBar's panel open on a repo: tabs, an open PR, and the lane graph](docs/panel.png)
+
 - **Graph**: `git log --all`, newest 400 commits, coloured lanes with merge and
   fork lines, branch/remote/tag labels, subject, short hash, age. Redrawn
   within about half a second of any ref moving (branch, tag, HEAD, worktree).
@@ -23,13 +25,29 @@ Click **+** at the end of the tabs to add a repo: pick any folder inside it.
 Right-click a tab to remove that repo from the list or open its folder.
 Either way the list saves straight to `config.json`.
 
+## Install
+
+Download the binary for your OS from the
+[latest release](https://github.com/Carltk/branchbar/releases/latest) and
+check it against `SHA256SUMS`.
+
+- **Windows**: run `branchbar-windows-amd64.exe`. The chip appears at the top
+  of the screen. To start it at logon, put a shortcut to it in
+  `shell:startup`.
+- **Linux**: `chmod +x branchbar-linux-amd64` and run it. Built on Ubuntu
+  22.04, so it needs glibc 2.35 or newer, plus the Wayland or X11, EGL and
+  xkbcommon libraries any desktop already has.
+
+You also need `git` on the PATH, and the [GitHub CLI](https://cli.github.com/)
+for pull requests.
+
 ## Platforms
 
 | OS | State |
 |----|-------|
 | Windows | The chip floats top-most and drops the panel down. |
-| Linux | The panel opens as a window; a top-panel item to open it is next. Build on Linux (Gio needs cgo there). |
-| macOS | Untested. Help wanted. |
+| Linux | The panel opens as a window; a top-panel item to open it is next. |
+| macOS | Untested. [Help wanted](https://github.com/Carltk/branchbar/issues/1). |
 
 ## Configure
 
@@ -65,9 +83,13 @@ PRs need the [GitHub CLI](https://cli.github.com/) on the PATH.
 go test ./...
 # Windows
 GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "-H windowsgui -s -w" -o bin/branchbar.exe .
-# Linux (on Linux)
+# Linux, on Linux: Gio needs cgo and its headers there (see .github/workflows)
 go build -o bin/branchbar .
 ```
 
 Flags: `-open` starts with the panel open, `-repo NAME` starts on that repo,
 `-log FILE` writes a debug log.
+
+## License
+
+MIT
