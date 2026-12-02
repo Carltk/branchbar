@@ -8,6 +8,8 @@
 # Then point a config at <dir>/orbit with "fetch": false and run
 #   BRANCHBAR_DEMO_PRS=tools/demo/prs.json branchbar -open
 set -eu
+# hero.html frames a capture of the panel, saved next to it as panel.png, for
+# docs/hero.png: chrome --headless=new --window-size=1500,960 --screenshot=hero.png hero.html
 root=${1:?usage: demo.sh <empty dir>}
 mkdir -p "$root" && cd "$root"
 now=$(date +%s)
