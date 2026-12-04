@@ -437,7 +437,7 @@ func (u *ui) panel(gtx layout.Context, s *Snapshot) layout.Dimensions {
 				case itemPR:
 					return u.prRow(gtx, it.pr)
 				case itemTree:
-					return u.treeRow(gtx, it.tree)
+					return u.treeRow(gtx, s, it.tree)
 				}
 				return u.commitRow(gtx, s, it.row, lanes, byBranch, trees)
 			})
@@ -685,16 +685,20 @@ func (u *ui) status(gtx layout.Context, s *Snapshot) (string, color.NRGBA) {
 	if s.FetchErr != "" {
 		return trim(s.FetchErr, 60), colBad
 	}
-	if !s.FetchedAt.IsZero() {
+	msg := "loading…"
+	switch {
+	case !s.FetchedAt.IsZero():
+		msg = "fetched just now"
 		if a := age(s.FetchedAt, gtx.Now); a != "now" {
-			return "fetched " + a + " ago", colFaint
+			msg = "fetched " + a + " ago"
 		}
-		return "fetched just now", colFaint
+	case !s.LoadedAt.IsZero():
+		msg = "local"
 	}
-	if !s.LoadedAt.IsZero() {
-		return "local", colFaint
+	if n := len(s.Unpushed); n > 0 {
+		msg += fmt.Sprintf(" · %d not pushed", n)
 	}
-	return "loading…", colFaint
+	return msg, colFaint
 }
 
 func (u *ui) btn(m map[string]*widget.Clickable, key string) *widget.Clickable {
@@ -768,7 +772,7 @@ func (u *ui) prRow(gtx layout.Context, p PR) layout.Dimensions {
 	})
 }
 
-func (u *ui) treeRow(gtx layout.Context, w Worktree) layout.Dimensions {
+func (u *ui) treeRow(gtx layout.Context, s *Snapshot, w Worktree) layout.Dimensions {
 	return layout.Inset{Left: unit.Dp(12), Right: unit.Dp(12), Top: unit.Dp(2), Bottom: unit.Dp(2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		branch := w.Branch
 		if w.Detached || branch == "" {
@@ -797,6 +801,16 @@ func (u *ui) treeRow(gtx layout.Context, w Worktree) layout.Dimensions {
 				return layout.Inset{Left: unit.Dp(8), Right: unit.Dp(10)}.Layout(gtx, u.text(w.Name(), 12, colText, true))
 			}),
 			layout.Rigid(u.text(branch, 12, colDim, false)),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				if w.Detached || w.Branch == "" {
+					return layout.Dimensions{}
+				}
+				x, xc := trackMark(s, w.Branch)
+				if x == "" {
+					return layout.Dimensions{}
+				}
+				return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, u.text(x, 11, xc, true))
+			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Left: unit.Dp(10)}.Layout(gtx, u.text(dirty, 11, dc, false))
 			}),
@@ -827,8 +841,10 @@ func (u *ui) commitRow(gtx layout.Context, s *Snapshot, i, lanes int, byBranch m
 	h := gtx.Dp(rowH)
 	return hoverRow(gtx, b, h, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return graphCell(gtx, r, lanes, h, head) }),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return u.chips(gtx, r, byBranch, trees) }),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return graphCell(gtx, r, lanes, h, head, s.Unpushed[r.Hash])
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return u.chips(gtx, s, r, byBranch, trees) }),
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 				c := colText
 				if len(r.Parents) > 1 {
@@ -850,13 +866,15 @@ func (u *ui) commitRow(gtx layout.Context, s *Snapshot, i, lanes int, byBranch m
 }
 
 // chips are the labels after the graph: worktrees, refs, then PR badges.
-func (u *ui) chips(gtx layout.Context, r Row, byBranch map[string][]PR, trees map[string][]Worktree) layout.Dimensions {
+func (u *ui) chips(gtx layout.Context, s *Snapshot, r Row, byBranch map[string][]PR, trees map[string][]Worktree) layout.Dimensions {
 	lane := laneColor(r.Color)
 	var ws []layout.FlexChild
-	add := func(label string, fg, bg, border color.NRGBA, bold bool, onClick *widget.Clickable) {
+	add := func(label, extra string, fg, extraFg, bg, border color.NRGBA, bold bool, onClick *widget.Clickable) {
 		ws = append(ws, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Inset{Left: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				w := func(gtx layout.Context) layout.Dimensions { return u.pill(gtx, label, fg, bg, border, bold) }
+				w := func(gtx layout.Context) layout.Dimensions {
+					return u.pill(gtx, label, extra, fg, extraFg, bg, border, bold)
+				}
 				if onClick != nil {
 					return onClick.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 						pointer.CursorPointer.Add(gtx.Ops)
@@ -868,25 +886,27 @@ func (u *ui) chips(gtx layout.Context, r Row, byBranch map[string][]PR, trees ma
 		}))
 	}
 	type chip struct {
-		label          string
-		fg, bg, border color.NRGBA
-		bold           bool
-		rank           int
+		label, extra            string
+		fg, extraFg, bg, border color.NRGBA
+		bold                    bool
+		rank                    int
 	}
 	var cs []chip
-	main := mainName(u.m.Snapshot().Worktrees)
+	main := mainName(s.Worktrees)
 	for _, ref := range shownRefs(r.Refs) {
 		switch ref.Kind {
 		case RefHead:
-			cs = append(cs, chip{ref.Name, colText, alpha(lane, 0x66), colText, true, 0})
+			x, xc := trackMark(s, ref.Name)
+			cs = append(cs, chip{ref.Name, x, colText, xc, alpha(lane, 0x66), colText, true, 0})
 		case RefDetached:
-			cs = append(cs, chip{"HEAD", colText, color.NRGBA{}, colText, true, 0})
+			cs = append(cs, chip{"HEAD", "", colText, colText, color.NRGBA{}, colText, true, 0})
 		case RefLocal:
-			cs = append(cs, chip{ref.Name, colText, alpha(lane, 0x44), color.NRGBA{}, false, 1})
+			x, xc := trackMark(s, ref.Name)
+			cs = append(cs, chip{ref.Name, x, colText, xc, alpha(lane, 0x44), color.NRGBA{}, false, 1})
 		case RefRemote:
-			cs = append(cs, chip{ref.Name, colDim, color.NRGBA{}, alpha(lane, 0x90), false, 3})
+			cs = append(cs, chip{ref.Name, "", colDim, colDim, color.NRGBA{}, alpha(lane, 0x90), false, 3})
 		case RefTag:
-			cs = append(cs, chip{ref.Name, colTag, alpha(colTag, 0x22), color.NRGBA{}, false, 4})
+			cs = append(cs, chip{ref.Name, "", colTag, colTag, alpha(colTag, 0x22), color.NRGBA{}, false, 4})
 		}
 	}
 	for _, w := range trees[r.Hash] {
@@ -897,15 +917,15 @@ func (u *ui) chips(gtx layout.Context, r Row, byBranch map[string][]PR, trees ma
 		if w.Dirty > 0 {
 			label += fmt.Sprintf(" +%d", w.Dirty)
 		}
-		cs = append(cs, chip{label, colTree, alpha(colTree, 0x22), alpha(colTree, 0x90), false, 2})
+		cs = append(cs, chip{label, "", colTree, colTree, alpha(colTree, 0x22), alpha(colTree, 0x90), false, 2})
 	}
 	sort.SliceStable(cs, func(a, b int) bool { return cs[a].rank < cs[b].rank })
 	for k, c := range cs {
 		if k == maxChips && len(cs) > maxChips+1 {
-			add(fmt.Sprintf("+%d", len(cs)-k), colDim, color.NRGBA{}, colEdge, false, nil)
+			add(fmt.Sprintf("+%d", len(cs)-k), "", colDim, colDim, color.NRGBA{}, colEdge, false, nil)
 			break
 		}
-		add(c.label, c.fg, c.bg, c.border, c.bold, nil)
+		add(c.label, c.extra, c.fg, c.extraFg, c.bg, c.border, c.bold, nil)
 	}
 	for _, p := range rowPRs(r.Refs, byBranch) {
 		p := p
@@ -918,14 +938,26 @@ func (u *ui) chips(gtx layout.Context, r Row, byBranch map[string][]PR, trees ma
 			label += " draft"
 		}
 		c := ciColor(p.CI())
-		add(label, c, alpha(c, 0x26), alpha(c, 0xa0), true, b)
+		add(label, "", c, c, alpha(c, 0x26), alpha(c, 0xa0), true, b)
 	}
 	return layout.Flex{Alignment: layout.Middle}.Layout(gtx, ws...)
 }
 
-func (u *ui) pill(gtx layout.Context, label string, fg, bg, border color.NRGBA, bold bool) layout.Dimensions {
+// pill is a rounded label; extra, when set, follows the label in its own
+// colour (a branch's ↑2 ↓1).
+func (u *ui) pill(gtx layout.Context, label, extra string, fg, extraFg, bg, border color.NRGBA, bold bool) layout.Dimensions {
 	m := op.Record(gtx.Ops)
-	d := layout.Inset{Left: unit.Dp(5), Right: unit.Dp(5), Top: unit.Dp(1), Bottom: unit.Dp(1)}.Layout(gtx, u.text(label, 11, fg, bold))
+	d := layout.Inset{Left: unit.Dp(5), Right: unit.Dp(5), Top: unit.Dp(1), Bottom: unit.Dp(1)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		if extra == "" {
+			return u.text(label, 11, fg, bold)(gtx)
+		}
+		return layout.Flex{Alignment: layout.Baseline}.Layout(gtx,
+			layout.Rigid(u.text(label, 11, fg, bold)),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layout.Inset{Left: unit.Dp(5)}.Layout(gtx, u.text(extra, 11, extraFg, true))
+			}),
+		)
+	})
 	call := m.Stop()
 	rect := image.Rectangle{Max: d.Size}
 	rr := gtx.Dp(4)
@@ -939,8 +971,27 @@ func (u *ui) pill(gtx layout.Context, label string, fg, bg, border color.NRGBA, 
 	return d
 }
 
-// graphCell draws one row of the lane graph: its lines, then its dot.
-func graphCell(gtx layout.Context, r Row, lanes, h int, head bool) layout.Dimensions {
+// trackMark is the mark after a local branch's name and its colour: amber
+// for work not yet on the remote, blue for remote work not yet here, faint
+// for a branch whose remote side was deleted. Nothing in a repo without a
+// remote, where every branch would say "local".
+func trackMark(s *Snapshot, branch string) (string, color.NRGBA) {
+	t, ok := s.Tracks[branch]
+	if !ok || !s.HasRemote {
+		return "", colDim
+	}
+	switch {
+	case t.Gone:
+		return t.Label(), colFaint
+	case t.Local() || t.Ahead > 0:
+		return t.Label(), colWarn
+	}
+	return t.Label(), colAccent
+}
+
+// graphCell draws one row of the lane graph: its lines, then its dot. A
+// commit on no remote branch (local is true) gets a hollow dot.
+func graphCell(gtx layout.Context, r Row, lanes, h int, head, local bool) layout.Dimensions {
 	lw := float32(gtx.Dp(laneW))
 	size := image.Pt(int(lw)*lanes+gtx.Dp(6), h)
 	defer clip.Rect{Max: size}.Push(gtx.Ops).Pop()
@@ -980,6 +1031,9 @@ func graphCell(gtx layout.Context, r Row, lanes, h int, head bool) layout.Dimens
 		paint.FillShape(gtx.Ops, colText, clip.Ellipse{Min: image.Pt(cx-ring, cy-ring), Max: image.Pt(cx+ring, cy+ring)}.Op(gtx.Ops))
 	}
 	paint.FillShape(gtx.Ops, c, clip.Ellipse{Min: image.Pt(cx-rad, cy-rad), Max: image.Pt(cx+rad, cy+rad)}.Op(gtx.Ops))
+	if in := rad - gtx.Dp(1.6); local && in > 0 {
+		paint.FillShape(gtx.Ops, colBg, clip.Ellipse{Min: image.Pt(cx-in, cy-in), Max: image.Pt(cx+in, cy+in)}.Op(gtx.Ops))
+	}
 	return layout.Dimensions{Size: size}
 }
 

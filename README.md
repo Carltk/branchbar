@@ -11,10 +11,17 @@ GitHub, pinned to the branches they come from.
   within about half a second of any ref moving (branch, tag, HEAD, worktree).
 - **Worktrees**: every linked worktree, its branch, and whether it is clean or
   has changes; a `wt` label on the commit each one has checked out.
+- **Pushed or not**: each local branch says where it stands on the remote:
+  `↑2` (two commits not pushed), `↓1` (one on the remote not pulled yet),
+  `local` (never pushed) or `gone` (deleted on the remote); nothing means in
+  sync. Commits on no remote branch at all get a hollow dot, and the status
+  line counts them. A branch pushed without `-u` is compared with the remote
+  branch of the same name.
 - **Pull requests**: open PRs listed with CI state, draft and review status,
   and a badge on the branch head each one comes from. Click either to open it.
 - **Read-only**: the only git commands it runs are `log`, `worktree list`,
-  `status --no-optional-locks`, `rev-parse`, `remote get-url` and `fetch`.
+  `status --no-optional-locks`, `rev-parse`, `remote get-url`, `for-each-ref`,
+  `rev-list` and `fetch`.
 
 Click the chip to open the panel; click outside it or press Esc to close.
 Click a tab to switch repo, a commit to copy its hash, a PR to open it.

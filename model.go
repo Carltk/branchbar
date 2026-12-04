@@ -25,6 +25,9 @@ type Snapshot struct {
 	Lanes     int
 	PRs       []PR
 	Worktrees []Worktree
+	Tracks    map[string]Track // local branch -> where it stands on the remote
+	Unpushed  map[string]bool  // commits on no remote branch
+	HasRemote bool             // any remote branch at all; without one nothing is marked
 	GitErr    string
 	PRErr     string
 	FetchErr  string
@@ -396,6 +399,11 @@ func (m *Model) loadGraph(gen int) {
 			rows, lanes = Layout(cs)
 		}
 	}
+	tracks, hasRemote := readTracking(r.Path)
+	var unpushed map[string]bool
+	if hasRemote {
+		unpushed = readUnpushed(r.Path, m.cfg.commits())
+	}
 	var wts []Worktree
 	if wo, werr := git(r.Path, 10*time.Second, worktreeArgs...); werr == nil {
 		wts = parseWorktrees(string(wo))
@@ -417,6 +425,7 @@ func (m *Model) loadGraph(gen int) {
 		}
 		s.GitErr = ""
 		s.Rows, s.Lanes, s.Slug, s.LoadedAt = rows, lanes, slug, time.Now()
+		s.Tracks, s.Unpushed, s.HasRemote = tracks, unpushed, hasRemote
 		// Keep dirty counts already read until the next remote poll.
 		old := map[string]int{}
 		for _, w := range s.Worktrees {
