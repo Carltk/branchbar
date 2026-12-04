@@ -4,7 +4,7 @@ A small chip in the top bar that drops down a lane graph of a git repo: its
 branches and how they relate, its worktrees, and the open pull requests on
 GitHub, pinned to the branches they come from.
 
-![BranchBar dropped down from the top bar: three open PRs with CI and review state, worktrees, and the lane graph with branches, merges, tags and remotes](docs/hero.png)
+![BranchBar dropped down from the top bar: three open PRs with CI and review state, worktrees, and the lane graph with branches, merges, tags and remotes; main and feat/dark-mode are marked ahead of the remote, and the commits that exist only locally have hollow dots](docs/hero.png)
 
 - **Graph**: `git log --all`, newest 400 commits, coloured lanes with merge and
   fork lines, branch/remote/tag labels, subject, short hash, age. Redrawn
@@ -30,6 +30,10 @@ GitHub, pinned to the branches they come from.
 
 Click the chip to open the panel; click outside it or press Esc to close.
 Click a tab to switch repo, a commit to copy its hash, a PR to open it.
+Right-click a commit, PR or worktree for its details:
+
+![A details card over the panel for the commit "Docs: install on Linux": full hash, author and date, parent, not pushed, branch main one commit ahead of origin/main, its worktree and the diffstat](docs/details.png)
+
 Drag the grip to move the chip (it snaps to the top edge); right-click the
 chip to quit.
 
