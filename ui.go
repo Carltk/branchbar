@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -119,6 +120,15 @@ type ui struct {
 	miOpen    widget.Clickable
 	miAdd     widget.Clickable
 
+	// The right-click details card; nil when closed. Written from git's
+	// goroutine too (message and diffstat), so it is atomic.
+	card      atomic.Pointer[card]
+	cardPos   image.Point
+	cardCatch int
+	cardBtns  [2]widget.Clickable
+	rowTags   map[string]*int // right-click targets for rows, by row key
+	testCard  string          // BRANCHBAR_TEST_CARD, until the card opens
+
 	lastWant image.Point
 	lastOpen bool
 }
@@ -135,6 +145,7 @@ func newUI(m *Model, faces []font.FontFace) *ui {
 		list:    widget.List{List: layout.List{Axis: layout.Vertical}},
 		rowBtn:  map[string]*widget.Clickable{},
 		prBtn:   map[string]*widget.Clickable{},
+		rowTags: map[string]*int{},
 		quit:    func() { os.Exit(0) },
 		owner:   func() []zenity.Option { return nil },
 	}
@@ -145,7 +156,38 @@ func newUI(m *Model, faces []font.FontFace) *ui {
 			u.menuOpen, u.menuFor, u.menuPos = true, n, image.Pt(40, 36)
 		}
 	}
+	// Test hook: open the details card for commit row N (c:N), worktree N
+	// (w:N) or PR N (p:N) once the graph has loaded.
+	u.testCard = os.Getenv("BRANCHBAR_TEST_CARD")
 	return u
+}
+
+// openTestCard opens the BRANCHBAR_TEST_CARD card once there is data for it.
+func (u *ui) openTestCard(s *Snapshot, byBranch map[string][]PR, trees map[string][]Worktree, now time.Time) {
+	kind, num, _ := strings.Cut(u.testCard, ":")
+	n, err := strconv.Atoi(num)
+	if err != nil || len(s.Rows) == 0 {
+		return
+	}
+	var c *card
+	switch {
+	case kind == "c" && n < len(s.Rows):
+		c = commitCard(s.Rows[n], s, byBranch, trees, now)
+	case kind == "w" && n < len(s.Worktrees) && s.Worktrees[n].Dirty >= 0:
+		c = treeCard(s.Worktrees[n], s, now)
+		c.Actions = []cardAction{{"Open folder", func() {}}}
+	case kind == "p" && n < len(s.PRs):
+		c = prCard(s.PRs[n], s, now)
+		c.Actions = []cardAction{{"Open on GitHub", func() {}}}
+	default:
+		return
+	}
+	u.testCard = ""
+	u.cardPos = image.Pt(120, 140)
+	u.card.Store(c)
+	if c.Hash != "" {
+		go u.fillCommit(c, s.Repo.Path)
+	}
 }
 
 func (u *ui) setOpen(v bool) {
@@ -213,6 +255,11 @@ func (u *ui) handleKeys(gtx layout.Context) {
 		ev, ok := gtx.Event(key.Filter{Name: key.NameEscape})
 		if !ok {
 			break
+		}
+		if e, ok := ev.(key.Event); ok && e.State == key.Press && u.card.Load() != nil {
+			u.card.Store(nil)
+			gtx.Execute(op.InvalidateCmd{})
+			continue
 		}
 		if e, ok := ev.(key.Event); ok && e.State == key.Press && u.menuOpen {
 			u.menuOpen = false
@@ -417,6 +464,9 @@ func (u *ui) panel(gtx layout.Context, s *Snapshot) layout.Dimensions {
 	byBranch := prsByBranch(s.PRs)
 	trees := worktreesAt(s.Worktrees)
 	lanes := u.visibleLanes(s, items)
+	if u.testCard != "" {
+		u.openTestCard(s, byBranch, trees, gtx.Now)
+	}
 	dims := layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return u.header(gtx, s) }),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -435,11 +485,42 @@ func (u *ui) panel(gtx layout.Context, s *Snapshot) layout.Dimensions {
 				case itemNote:
 					return layout.UniformInset(unit.Dp(12)).Layout(gtx, u.text(it.text, 12, it.color, false))
 				case itemPR:
-					return u.prRow(gtx, it.pr)
+					p := it.pr
+					tag := u.rowTag(fmt.Sprint("pr", p.Number))
+					u.detailsOn(gtx, tag, func() *card {
+						c := prCard(p, s, gtx.Now)
+						c.Actions = []cardAction{{"Open on GitHub", func() { u.openPR(p) }}}
+						return c
+					})
+					d := u.prRow(gtx, p)
+					rightArea(gtx, tag, d.Size)
+					return d
 				case itemTree:
-					return u.treeRow(gtx, s, it.tree)
+					w := it.tree
+					tag := u.rowTag("wt" + w.Path)
+					u.detailsOn(gtx, tag, func() *card {
+						c := treeCard(w, s, gtx.Now)
+						if !w.Prunable {
+							c.Actions = []cardAction{{"Open folder", func() { _ = openFolder(filepath.FromSlash(w.Path)) }}}
+						}
+						return c
+					})
+					d := u.treeRow(gtx, s, w)
+					rightArea(gtx, tag, d.Size)
+					return d
 				}
-				return u.commitRow(gtx, s, it.row, lanes, byBranch, trees)
+				r := s.Rows[it.row]
+				tag := u.rowTag(r.Hash)
+				u.detailsOn(gtx, tag, func() *card {
+					c := commitCard(r, s, byBranch, trees, gtx.Now)
+					for _, p := range rowPRs(r.Refs, byBranch) {
+						c.Actions = append(c.Actions, cardAction{fmt.Sprintf("Open PR #%d", p.Number), func() { u.openPR(p) }})
+					}
+					return c
+				})
+				d := u.commitRow(gtx, s, it.row, lanes, byBranch, trees)
+				rightArea(gtx, tag, d.Size)
+				return d
 			})
 		}),
 	)
@@ -451,7 +532,170 @@ func (u *ui) panel(gtx layout.Context, s *Snapshot) layout.Dimensions {
 	if u.menuOpen {
 		u.menu(gtx, dims.Size)
 	}
+	if u.card.Load() != nil {
+		u.drawCard(gtx, dims.Size)
+	}
 	return dims
+}
+
+// rowTag is the right-click target for one row, made on first use.
+func (u *ui) rowTag(key string) *int {
+	t, ok := u.rowTags[key]
+	if !ok {
+		if len(u.rowTags) > 4000 {
+			clear(u.rowTags)
+		}
+		t = new(int)
+		u.rowTags[key] = t
+	}
+	return t
+}
+
+// detailsOn opens the card build makes when tag gets a right-click.
+func (u *ui) detailsOn(gtx layout.Context, tag *int, build func() *card) {
+	for {
+		ev, ok := gtx.Event(pointer.Filter{Target: tag, Kinds: pointer.Press})
+		if !ok {
+			return
+		}
+		e, ok := ev.(pointer.Event)
+		if !ok || !e.Buttons.Contain(pointer.ButtonSecondary) {
+			continue
+		}
+		c := build()
+		u.menuOpen = false
+		u.cardPos = u.lastPress
+		u.card.Store(c)
+		if c.Hash != "" {
+			go u.fillCommit(c, u.m.Snapshot().Repo.Path)
+		}
+		gtx.Execute(op.InvalidateCmd{})
+	}
+}
+
+// fillCommit adds the commit's message and diffstat to card c, if c is
+// still the one showing.
+func (u *ui) fillCommit(c *card, repo string) {
+	out, err := git(repo, 10*time.Second, showArgs(c.Hash)...)
+	if err != nil {
+		return
+	}
+	body, stat := parseShow(string(out))
+	if u.card.CompareAndSwap(c, withShow(c, body, stat)) {
+		u.m.notify()
+	}
+}
+
+// rightArea marks the area just laid out (size d) as tag's, letting presses
+// through to whatever is beneath.
+func rightArea(gtx layout.Context, tag *int, d image.Point) {
+	area := clip.Rect{Max: d}.Push(gtx.Ops)
+	pass := pointer.PassOp{}.Push(gtx.Ops)
+	event.Op(gtx.Ops, tag)
+	pass.Pop()
+	area.Pop()
+}
+
+const cardW = 470
+
+// drawCard draws the details card over the panel. A press anywhere else in
+// the panel closes it.
+func (u *ui) drawCard(gtx layout.Context, panel image.Point) {
+	c := u.card.Load()
+	for {
+		if _, ok := gtx.Event(pointer.Filter{Target: &u.cardCatch, Kinds: pointer.Press}); !ok {
+			break
+		}
+		u.card.Store(nil)
+	}
+	for i := range c.Actions {
+		if i < len(u.cardBtns) && u.cardBtns[i].Clicked(gtx) {
+			u.card.Store(nil)
+			go c.Actions[i].Do()
+		}
+	}
+	if u.card.Load() == nil {
+		gtx.Execute(op.InvalidateCmd{})
+		return
+	}
+
+	catch := clip.Rect{Max: panel}.Push(gtx.Ops)
+	event.Op(gtx.Ops, &u.cardCatch)
+	catch.Pop()
+
+	keyW := gtx.Dp(70)
+	var rows []layout.FlexChild
+	rows = append(rows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+		return layout.Inset{Bottom: unit.Dp(6)}.Layout(gtx, u.text(trim(c.Title, 120), 13, colText, true))
+	}))
+	for _, l := range c.Lines {
+		rows = append(rows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return layout.Inset{Top: unit.Dp(1), Bottom: unit.Dp(1)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						gtx.Constraints.Min.X, gtx.Constraints.Max.X = keyW, keyW
+						return u.text(l.Key, 11, colFaint, false)(gtx)
+					}),
+					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+						col := l.Col
+						if col.A == 0 {
+							col = colText
+						}
+						return u.text(l.Val, 11.5, col, false)(gtx)
+					}),
+				)
+			})
+		}))
+	}
+	if len(c.Actions) > 0 {
+		var bs []layout.FlexChild
+		for i, a := range c.Actions {
+			if i >= len(u.cardBtns) {
+				break
+			}
+			b := &u.cardBtns[i]
+			bs = append(bs, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layout.Inset{Right: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return b.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						pointer.CursorPointer.Add(gtx.Ops)
+						bg := alpha(colAccent, 0x26)
+						if b.Hovered() {
+							bg = alpha(colAccent, 0x50)
+						}
+						return u.pill(gtx, a.Label, "", colText, colText, bg, alpha(colAccent, 0xa0), false)
+					})
+				})
+			}))
+		}
+		rows = append(rows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{}.Layout(gtx, bs...)
+			})
+		}))
+	}
+
+	rec := op.Record(gtx.Ops)
+	cgtx := gtx
+	w := min(gtx.Dp(cardW), panel.X-gtx.Dp(8))
+	cgtx.Constraints = layout.Constraints{Min: image.Pt(w, 0), Max: image.Pt(w, panel.Y)}
+	d := layout.UniformInset(unit.Dp(10)).Layout(cgtx, func(gtx layout.Context) layout.Dimensions {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, rows...)
+	})
+	call := rec.Stop()
+
+	pos := u.cardPos.Add(image.Pt(gtx.Dp(8), gtx.Dp(4)))
+	pos.X = max(min(pos.X, panel.X-d.Size.X-2), 0)
+	pos.Y = max(min(pos.Y, panel.Y-d.Size.Y-2), 0)
+	defer op.Offset(pos).Push(gtx.Ops).Pop()
+	rect := image.Rectangle{Max: d.Size}
+	rr := gtx.Dp(6)
+	paint.FillShape(gtx.Ops, colChip, clip.UniformRRect(rect, rr).Op(gtx.Ops))
+	paint.FillShape(gtx.Ops, colEdge, clip.Stroke{Path: clip.UniformRRect(rect, rr).Path(gtx.Ops), Width: 1}.Op())
+	// The card itself swallows presses, so clicking on it keeps it open.
+	block := clip.Rect(rect).Push(gtx.Ops)
+	event.Op(gtx.Ops, &u.cardPos)
+	block.Pop()
+	call.Add(gtx.Ops)
 }
 
 func (u *ui) visibleLanes(s *Snapshot, items []item) int {
@@ -552,6 +796,7 @@ func (u *ui) rightClick(gtx layout.Context, tag *int, i int) {
 			continue
 		}
 		u.menuOpen, u.menuFor, u.menuPos = true, i, u.lastPress
+		u.card.Store(nil)
 		gtx.Execute(op.InvalidateCmd{})
 	}
 }

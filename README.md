@@ -19,9 +19,14 @@ GitHub, pinned to the branches they come from.
   branch of the same name.
 - **Pull requests**: open PRs listed with CI state, draft and review status,
   and a badge on the branch head each one comes from. Click either to open it.
+- **Details on right-click**: a commit row shows its full hash, author and
+  date, parents, message and diffstat, and every branch (with its push state
+  in words), remote, tag, worktree and PR on it. A PR shows its author,
+  branches, review, each check by name, size, age and labels. A worktree shows
+  its path, branch, HEAD commit and changes. Esc or a click elsewhere closes it.
 - **Read-only**: the only git commands it runs are `log`, `worktree list`,
   `status --no-optional-locks`, `rev-parse`, `remote get-url`, `for-each-ref`,
-  `rev-list` and `fetch`.
+  `rev-list`, `show` and `fetch`.
 
 Click the chip to open the panel; click outside it or press Esc to close.
 Click a tab to switch repo, a commit to copy its hash, a PR to open it.

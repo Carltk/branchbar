@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"strings"
+	"time"
 )
 
 // PR is an open pull request as `gh pr list --json` gives it.
@@ -17,6 +18,8 @@ type PR struct {
 	ReviewDecision string `json:"reviewDecision"`
 	Checks         []struct {
 		Type       string `json:"__typename"`
+		Name       string `json:"name"`       // CheckRun
+		Context    string `json:"context"`    // StatusContext
 		Status     string `json:"status"`     // CheckRun
 		Conclusion string `json:"conclusion"` // CheckRun
 		State      string `json:"state"`      // StatusContext
@@ -24,9 +27,19 @@ type PR struct {
 	Author struct {
 		Login string `json:"login"`
 	} `json:"author"`
+	// For the right-click details only.
+	CreatedAt    time.Time `json:"createdAt"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+	Additions    int       `json:"additions"`
+	Deletions    int       `json:"deletions"`
+	ChangedFiles int       `json:"changedFiles"`
+	Labels       []struct {
+		Name string `json:"name"`
+	} `json:"labels"`
 }
 
-const prFields = "number,title,url,headRefName,baseRefName,isDraft,isCrossRepository,reviewDecision,statusCheckRollup,author"
+const prFields = "number,title,url,headRefName,baseRefName,isDraft,isCrossRepository,reviewDecision,statusCheckRollup,author," +
+	"createdAt,updatedAt,additions,deletions,changedFiles,labels"
 
 func prArgs(slug string) []string {
 	return []string{"pr", "list", "-R", slug, "--state", "open", "--limit", "100", "--json", prFields}
