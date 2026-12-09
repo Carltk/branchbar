@@ -197,7 +197,9 @@ func (a *linuxApp) drawChip() {
 	a.drawn = key
 }
 
-// toggle is a left click on the chip: open the panel, or close it if open.
+// toggle is Activate on the chip, which GNOME's AppIndicator host sends on a
+// double-click (a single click on a menuless item does nothing there): open
+// the panel, or close it if open.
 func (a *linuxApp) toggle() {
 	// Forget the window as soon as its close is asked for: Gio can take a
 	// second or two to deliver the DestroyEvent, and an open in that gap

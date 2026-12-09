@@ -37,10 +37,11 @@ Right-click a commit, PR or worktree for its details:
 Drag the grip to move the chip (it snaps to the top edge); right-click the
 chip to quit.
 
-On Linux the chip is an item in the top panel: click it to open the panel
-window, click it again (or press Esc) to close it. GNOME's top panel sends
-no right-click to an app, so quit from the panel: right-click a tab, **Quit
-BranchBar**.
+On Linux the chip is an item in the top panel: double-click it to open the
+panel window, double-click it again (or press Esc) to close it. GNOME's
+AppIndicator extension passes only double-clicks to an app with no menu,
+and no right-clicks at all, so quit from the panel: right-click a tab,
+**Quit BranchBar**.
 
 Click **+** at the end of the tabs to add a repo: pick any folder inside it.
 Right-click a tab to remove that repo from the list or open its folder.
