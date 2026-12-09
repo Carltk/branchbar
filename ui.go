@@ -122,6 +122,11 @@ type ui struct {
 	miRemove  widget.Clickable
 	miOpen    widget.Clickable
 	miAdd     widget.Clickable
+	miQuit    widget.Clickable
+	// quitInMenu puts Quit in this menu, where nothing else can quit: the
+	// Linux top-panel item gets no right-click (GNOME's host only shows a
+	// menu, and any menu would take the item's left click too).
+	quitInMenu bool
 
 	// The right-click details card; nil when closed. Written from git's
 	// goroutine too (message and diffstat), so it is atomic.
@@ -848,6 +853,10 @@ func (u *ui) menu(gtx layout.Context, panel image.Point) {
 		u.menuOpen = false
 		go u.addRepo()
 	}
+	if u.miQuit.Clicked(gtx) {
+		u.menuOpen = false
+		go u.quit()
+	}
 	if !u.menuOpen {
 		gtx.Execute(op.InvalidateCmd{})
 		return
@@ -866,6 +875,9 @@ func (u *ui) menu(gtx layout.Context, panel image.Point) {
 		es = append(es, entry{&u.miRemove, "Remove " + repos[u.menuFor].Name + " from list"}, entry{&u.miOpen, "Open folder"})
 	}
 	es = append(es, entry{&u.miAdd, "Add repo…"})
+	if u.quitInMenu {
+		es = append(es, entry{&u.miQuit, "Quit BranchBar"})
+	}
 
 	rec := op.Record(gtx.Ops)
 	mgtx := gtx

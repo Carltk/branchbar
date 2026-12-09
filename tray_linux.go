@@ -4,9 +4,10 @@ package main
 
 // The top-panel chip: one StatusNotifierItem, the tray protocol GNOME's
 // AppIndicator extension, KDE and most Wayland bars draw in their top panel
-// (the same shape as SessionLights' items). A left click calls Activate. A
-// right click shows the item's menu, which only exists over dbusmenu: GNOME's
-// host never calls ContextMenu.
+// (the same shape as SessionLights' items). A left click calls Activate.
+// There is deliberately no menu: GNOME's host sends no right-click to the
+// app (it only shows a menu), and once an item has a menu a single left
+// click opens that menu instead of calling Activate.
 
 import (
 	"log"
@@ -19,7 +20,6 @@ import (
 
 const (
 	sniIface     = "org.kde.StatusNotifierItem"
-	menuIface    = "com.canonical.dbusmenu"
 	watcherName  = "org.kde.StatusNotifierWatcher"
 	watcherPath  = "/StatusNotifierWatcher"
 	watcherIface = "org.kde.StatusNotifierWatcher"
@@ -93,23 +93,24 @@ const sniIntrospect = `<interface name="org.kde.StatusNotifierItem">
 <signal name="NewStatus"><arg name="status" type="s"/></signal>
 </interface>`
 
-// newTrayItem exports the item at path, with its menu at menuPath.
-func newTrayItem(conn *dbus.Conn, path, menuPath dbus.ObjectPath, id string, onActivate func()) (*trayItem, error) {
+// newTrayItem exports the item at path.
+func newTrayItem(conn *dbus.Conn, path dbus.ObjectPath, id string, onActivate func()) (*trayItem, error) {
 	t := &trayItem{conn: conn, path: path}
 	if err := conn.Export(sniMethods{onActivate: onActivate}, path, sniIface); err != nil {
 		return nil, err
 	}
 	str := func(v string) *prop.Prop { return &prop.Prop{Value: v, Emit: prop.EmitFalse} }
 	props, err := prop.Export(conn, path, prop.Map{sniIface: {
-		"Category":                str("ApplicationStatus"),
-		"Id":                      str(id),
-		"Title":                   str("BranchBar"),
-		"Status":                  str("Active"),
-		"WindowId":                {Value: int32(0), Emit: prop.EmitFalse},
-		"IconName":                str(""),
-		"IconPixmap":              {Value: []pixmap{}, Emit: prop.EmitFalse},
-		"ItemIsMenu":              {Value: false, Emit: prop.EmitFalse},
-		"Menu":                    {Value: menuPath, Emit: prop.EmitFalse},
+		"Category":   str("ApplicationStatus"),
+		"Id":         str(id),
+		"Title":      str("BranchBar"),
+		"Status":     str("Active"),
+		"WindowId":   {Value: int32(0), Emit: prop.EmitFalse},
+		"IconName":   str(""),
+		"IconPixmap": {Value: []pixmap{}, Emit: prop.EmitFalse},
+		"ItemIsMenu": {Value: false, Emit: prop.EmitFalse},
+		// GNOME's AppIndicator host requires Menu; this value means "none".
+		"Menu":                    {Value: dbus.ObjectPath("/NO_DBUSMENU"), Emit: prop.EmitFalse},
 		"IconThemePath":           str(""),
 		"OverlayIconName":         str(""),
 		"OverlayIconPixmap":       {Value: []pixmap{}, Emit: prop.EmitFalse},
@@ -207,147 +208,4 @@ func watchWatcher(conn *dbus.Conn, again func()) error {
 		}
 	}()
 	return nil
-}
-
-// ---- dbusmenu ----------------------------------------------------------------
-
-// menuEntry is one line of the right-click menu.
-type menuEntry struct {
-	Label string
-	Run   func()
-}
-
-// menuLayout is dbusmenu's (ia{sv}av): id, properties, children.
-type menuLayout struct {
-	ID       int32
-	Props    map[string]dbus.Variant
-	Children []dbus.Variant
-}
-
-// menuProps is one entry of GetGroupProperties' a(ia{sv}).
-type menuProps struct {
-	ID    int32
-	Props map[string]dbus.Variant
-}
-
-// menuEvent is one entry of EventGroup's a(isvu).
-type menuEvent struct {
-	ID        int32
-	EventID   string
-	Data      dbus.Variant
-	Timestamp uint32
-}
-
-// trayMenu is a flat menu: id 0 is the root, entries are 1..n.
-type trayMenu struct{ entries []menuEntry }
-
-func (m *trayMenu) props(id int32) map[string]dbus.Variant {
-	if id == 0 {
-		return map[string]dbus.Variant{"children-display": dbus.MakeVariant("submenu")}
-	}
-	return map[string]dbus.Variant{
-		"label":   dbus.MakeVariant(m.entries[id-1].Label),
-		"enabled": dbus.MakeVariant(true),
-		"visible": dbus.MakeVariant(true),
-	}
-}
-
-func (m *trayMenu) valid(id int32) bool { return id >= 0 && int(id) <= len(m.entries) }
-
-func (m *trayMenu) GetLayout(parent, depth int32, names []string) (uint32, menuLayout, *dbus.Error) {
-	if !m.valid(parent) {
-		return 0, menuLayout{}, dbus.MakeFailedError(errNoItem)
-	}
-	l := menuLayout{ID: parent, Props: m.props(parent), Children: []dbus.Variant{}}
-	if parent == 0 && depth != 0 {
-		for i := range m.entries {
-			id := int32(i + 1)
-			l.Children = append(l.Children, dbus.MakeVariant(menuLayout{ID: id, Props: m.props(id), Children: []dbus.Variant{}}))
-		}
-	}
-	return 1, l, nil
-}
-
-func (m *trayMenu) GetGroupProperties(ids []int32, names []string) ([]menuProps, *dbus.Error) {
-	var out []menuProps
-	if len(ids) == 0 {
-		for i := 0; i <= len(m.entries); i++ {
-			ids = append(ids, int32(i))
-		}
-	}
-	for _, id := range ids {
-		if m.valid(id) {
-			out = append(out, menuProps{ID: id, Props: m.props(id)})
-		}
-	}
-	return out, nil
-}
-
-func (m *trayMenu) GetProperty(id int32, name string) (dbus.Variant, *dbus.Error) {
-	if !m.valid(id) {
-		return dbus.Variant{}, dbus.MakeFailedError(errNoItem)
-	}
-	if v, ok := m.props(id)[name]; ok {
-		return v, nil
-	}
-	return dbus.Variant{}, dbus.MakeFailedError(errNoItem)
-}
-
-func (m *trayMenu) Event(id int32, eventID string, data dbus.Variant, ts uint32) *dbus.Error {
-	if eventID == "clicked" && id > 0 && m.valid(id) {
-		go m.entries[id-1].Run()
-	}
-	return nil
-}
-
-func (m *trayMenu) EventGroup(events []menuEvent) ([]int32, *dbus.Error) {
-	for _, e := range events {
-		m.Event(e.ID, e.EventID, e.Data, e.Timestamp)
-	}
-	return []int32{}, nil
-}
-
-func (m *trayMenu) AboutToShow(id int32) (bool, *dbus.Error) { return false, nil }
-
-func (m *trayMenu) AboutToShowGroup(ids []int32) ([]int32, []int32, *dbus.Error) {
-	return []int32{}, []int32{}, nil
-}
-
-type menuErr string
-
-func (e menuErr) Error() string { return string(e) }
-
-const errNoItem = menuErr("no such menu item")
-
-const menuIntrospect = `<interface name="com.canonical.dbusmenu">
-<property name="Version" type="u" access="read"/>
-<property name="TextDirection" type="s" access="read"/>
-<property name="Status" type="s" access="read"/>
-<property name="IconThemePath" type="as" access="read"/>
-<method name="GetLayout"><arg type="i" name="parentId" direction="in"/><arg type="i" name="recursionDepth" direction="in"/><arg type="as" name="propertyNames" direction="in"/><arg type="u" name="revision" direction="out"/><arg type="(ia{sv}av)" name="layout" direction="out"/></method>
-<method name="GetGroupProperties"><arg type="ai" name="ids" direction="in"/><arg type="as" name="propertyNames" direction="in"/><arg type="a(ia{sv})" name="properties" direction="out"/></method>
-<method name="GetProperty"><arg type="i" name="id" direction="in"/><arg type="s" name="name" direction="in"/><arg type="v" name="value" direction="out"/></method>
-<method name="Event"><arg type="i" name="id" direction="in"/><arg type="s" name="eventId" direction="in"/><arg type="v" name="data" direction="in"/><arg type="u" name="timestamp" direction="in"/></method>
-<method name="EventGroup"><arg type="a(isvu)" name="events" direction="in"/><arg type="ai" name="idErrors" direction="out"/></method>
-<method name="AboutToShow"><arg type="i" name="id" direction="in"/><arg type="b" name="needUpdate" direction="out"/></method>
-<method name="AboutToShowGroup"><arg type="ai" name="ids" direction="in"/><arg type="ai" name="updatesNeeded" direction="out"/><arg type="ai" name="idErrors" direction="out"/></method>
-<signal name="ItemsPropertiesUpdated"><arg type="a(ia{sv})" name="updatedProps"/><arg type="a(ias)" name="removedProps"/></signal>
-<signal name="LayoutUpdated"><arg type="u" name="revision"/><arg type="i" name="parent"/></signal>
-<signal name="ItemActivationRequested"><arg type="i" name="id"/><arg type="u" name="timestamp"/></signal>
-</interface>`
-
-// exportMenu publishes m at path.
-func exportMenu(conn *dbus.Conn, path dbus.ObjectPath, m *trayMenu) error {
-	if err := conn.Export(m, path, menuIface); err != nil {
-		return err
-	}
-	if _, err := prop.Export(conn, path, prop.Map{menuIface: {
-		"Version":       {Value: uint32(3), Emit: prop.EmitFalse},
-		"TextDirection": {Value: "ltr", Emit: prop.EmitFalse},
-		"Status":        {Value: "normal", Emit: prop.EmitFalse},
-		"IconThemePath": {Value: []string{}, Emit: prop.EmitFalse},
-	}}); err != nil {
-		return err
-	}
-	return exportIntrospect(conn, path, menuIntrospect)
 }

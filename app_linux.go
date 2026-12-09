@@ -29,7 +29,6 @@ import (
 const (
 	busName   = "io.github.carltk.BranchBar"
 	chipPath  = dbus.ObjectPath("/BranchBar/chip")
-	menuPath  = dbus.ObjectPath("/BranchBar/menu")
 	ctlIface  = "io.github.carltk.BranchBar"
 	chipHPx   = 22 // the panel is usually 32 px; SessionLights draws at 22
 	panelName = "BranchBar"
@@ -63,6 +62,7 @@ func (c ctl) Open() *dbus.Error {
 func runApp(m *Model, startOpen bool) {
 	a := &linuxApp{m: m, u: newUI(m, gofont.Collection())}
 	a.u.escCloses = true
+	a.u.quitInMenu = true
 	m.notify = a.changed
 	if err := a.startTray(); err != nil {
 		log.Printf("top-panel item: %v; opening the panel as a window", err)
@@ -75,7 +75,7 @@ func runApp(m *Model, startOpen bool) {
 	app.Main()
 }
 
-// startTray claims the bus name, exports the chip and its menu and registers
+// startTray claims the bus name, exports the chip and registers
 // with the watcher. Another BranchBar holding the name is asked to open its
 // panel, and this one exits.
 func (a *linuxApp) startTray() error {
@@ -115,14 +115,7 @@ func (a *linuxApp) startTray() error {
 	if err := conn.Export(ctl{a}, chipPath, ctlIface); err != nil {
 		return err
 	}
-	menu := &trayMenu{entries: []menuEntry{
-		{"Open panel", a.openPanel},
-		{"Quit BranchBar", func() { os.Exit(0) }},
-	}}
-	if err := exportMenu(conn, menuPath, menu); err != nil {
-		return err
-	}
-	item, err := newTrayItem(conn, chipPath, menuPath, "branchbar", a.toggle)
+	item, err := newTrayItem(conn, chipPath, "branchbar", a.toggle)
 	if err != nil {
 		return err
 	}
