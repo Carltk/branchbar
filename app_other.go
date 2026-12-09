@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !linux
 
 package main
 
@@ -12,9 +12,9 @@ import (
 	"gioui.org/unit"
 )
 
-// runApp on Linux (and, untested, macOS) opens the panel as an ordinary
-// window. Wayland allows no floating top-most chip; the top-panel item that
-// opens this window is the next slice (ISA ISC-16).
+// runApp on macOS (untested) opens the panel as an ordinary
+// window. Linux has its own shell (app_linux.go): a top-panel item that opens
+// this window.
 func runApp(m *Model, _ bool) {
 	u := newUI(m, gofont.Collection())
 	u.open.Store(true)

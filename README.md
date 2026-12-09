@@ -37,6 +37,10 @@ Right-click a commit, PR or worktree for its details:
 Drag the grip to move the chip (it snaps to the top edge); right-click the
 chip to quit.
 
+On Linux the chip is an item in the top panel: click it to open or close the
+panel window, right-click it for **Open panel** and **Quit BranchBar**. Esc
+closes the panel too.
+
 Click **+** at the end of the tabs to add a repo: pick any folder inside it.
 Right-click a tab to remove that repo from the list or open its folder.
 Either way the list saves straight to `config.json`.
@@ -50,9 +54,22 @@ check it against `SHA256SUMS`.
 - **Windows**: run `branchbar-windows-amd64.exe`. The chip appears at the top
   of the screen. To start it at logon, put a shortcut to it in
   `shell:startup`.
-- **Linux**: `chmod +x branchbar-linux-amd64` and run it. Built on Ubuntu
-  22.04, so it needs glibc 2.35 or newer, plus the Wayland or X11, EGL and
-  xkbcommon libraries any desktop already has.
+- **Linux**: a browser saves the download without its execute bit, so
+  double-clicking it does nothing. Install it instead:
+
+  ```sh
+  install -Dm755 ~/Downloads/branchbar-linux-amd64 ~/.local/bin/branchbar
+  ~/.local/bin/branchbar </dev/null >/dev/null 2>&1 &
+  ```
+
+  The chip shows in the top panel through the StatusNotifierItem protocol:
+  KDE and most Wayland bars draw it as is; GNOME needs the AppIndicator
+  extension (Ubuntu ships it on). With no tray host the panel opens as a
+  plain window and closing it quits. To start at login, add an autostart
+  entry (`~/.config/autostart/branchbar.desktop` with
+  `Exec=<path>/branchbar`). Launching it again while it runs opens its
+  panel. Built on Ubuntu 22.04, so it needs glibc 2.35 or newer, plus the
+  Wayland or X11, EGL and xkbcommon libraries any desktop already has.
 
 You also need `git` on the PATH, and the [GitHub CLI](https://cli.github.com/)
 for pull requests.
@@ -62,7 +79,7 @@ for pull requests.
 | OS | State |
 |----|-------|
 | Windows | The chip floats top-most and drops the panel down. |
-| Linux | The panel opens as a window; a top-panel item to open it is next. |
+| Linux | The chip is a top-panel item; the panel opens as a window (Wayland lets no app place its own). |
 | macOS | Untested. [Help wanted](https://github.com/Carltk/branchbar/issues/1). |
 
 ## Configure

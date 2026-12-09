@@ -94,6 +94,9 @@ type ui struct {
 	chipX    atomic.Int32                      // px from the window's left edge to the chip
 	fit      func(want image.Point, open bool) // resize the native window; nil leaves it to the OS
 	quit     func()                            // right-click on the chip
+	// escCloses lets Esc close a panel that has no chip of its own (the Linux
+	// window, opened from the top-panel item).
+	escCloses bool
 
 	modal atomic.Bool            // a dialog of ours is up: do not dismiss the panel
 	owner func() []zenity.Option // parents dialogs to our window, where the OS allows
@@ -266,7 +269,7 @@ func (u *ui) handleKeys(gtx layout.Context) {
 			gtx.Execute(op.InvalidateCmd{})
 			continue
 		}
-		if e, ok := ev.(key.Event); ok && e.State == key.Press && u.showChip {
+		if e, ok := ev.(key.Event); ok && e.State == key.Press && (u.showChip || u.escCloses) {
 			u.setOpen(false)
 			gtx.Execute(op.InvalidateCmd{})
 		}
@@ -300,11 +303,7 @@ func (u *ui) chip(gtx layout.Context, s *Snapshot) layout.Dimensions {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions { return branchIcon(gtx, colAccent) }),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							name := s.Repo.Name
-							if name == "" {
-								name = "BranchBar"
-							}
-							return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, u.text(name, 12, colText, true))
+							return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, u.text(chipName(s), 12, colText, true))
 						}),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, u.prCount(s))
@@ -334,11 +333,19 @@ func (u *ui) chip(gtx layout.Context, s *Snapshot) layout.Dimensions {
 
 // prCount is "· 3 PR" in the colour of the worst CI state among them.
 func (u *ui) prCount(s *Snapshot) layout.Widget {
+	t, c := prSummary(s)
+	return u.text(t, 12, c, false)
+}
+
+// prSummary is the chip's PR part and its colour: the count, coloured by the
+// worst CI result among the open PRs. The in-window chip and the Linux
+// top-panel item both draw it.
+func prSummary(s *Snapshot) (string, color.NRGBA) {
 	switch {
 	case s.PRErr != "":
-		return u.text("· PR ?", 12, colFaint, false)
+		return "· PR ?", colFaint
 	case !s.PRsLoaded:
-		return u.text("· …", 12, colFaint, false)
+		return "· …", colFaint
 	}
 	worst := CINone
 	for _, p := range s.PRs {
@@ -348,7 +355,15 @@ func (u *ui) prCount(s *Snapshot) layout.Widget {
 	if len(s.PRs) > 0 && worst != CINone {
 		c = ciColor(worst)
 	}
-	return u.text(fmt.Sprintf("· %d PR", len(s.PRs)), 12, c, false)
+	return fmt.Sprintf("· %d PR", len(s.PRs)), c
+}
+
+// chipName is the repo name the chip shows.
+func chipName(s *Snapshot) string {
+	if s.Repo.Name == "" {
+		return "BranchBar"
+	}
+	return s.Repo.Name
 }
 
 // grip is the drag handle, and the only move area: a chip-wide one would
