@@ -41,6 +41,7 @@ var (
 	pMonitorFromPoint  = user32.NewProc("MonitorFromPoint")
 	pSetWindowLongPtrW = user32.NewProc("SetWindowLongPtrW")
 	pCallWindowProcW   = user32.NewProc("CallWindowProcW")
+	pShowWindow        = user32.NewProc("ShowWindow")
 )
 
 const (
@@ -372,7 +373,16 @@ func setToolWindow(hwnd uintptr) {
 		// tests let it take focus; real clicks need no such thing.
 		want &^= wsExNoActivate
 	}
+	// The taskbar reads the style only when a window is shown, and Gio has
+	// shown it already with WS_EX_APPWINDOW: hide, restyle, show again, or
+	// the button stays.
+	const (
+		swHide           = 0
+		swShowNoActivate = 4
+	)
+	pShowWindow.Call(hwnd, swHide)
 	pSetWindowLongW.Call(hwnd, gwlExStyle, uintptr(want))
+	pShowWindow.Call(hwnd, swShowNoActivate)
 }
 
 var origWndProc uintptr
