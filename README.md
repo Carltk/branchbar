@@ -4,6 +4,8 @@ A small chip in the top bar that drops down a lane graph of a git repo: its
 branches and how they relate, its worktrees, and the open pull requests on
 GitHub, pinned to the branches they come from.
 
+> ⭐ **Find it useful? Star or fork it.** It's how I know BranchBar is earning its place in someone else's top bar too, and it keeps me building.
+
 ![BranchBar dropped down from the top bar: three open PRs with CI and review state, worktrees, and the lane graph with branches, merges, tags and remotes; main and feat/dark-mode are marked ahead of the remote, and the commits that exist only locally have hollow dots](docs/hero.png)
 
 - **Graph**: `git log --all`, newest 400 commits, coloured lanes with merge and
